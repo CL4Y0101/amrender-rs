@@ -71,6 +71,12 @@ impl Element {
             .transpose()
     }
 
+    fn optional_i64(&self, name: &str) -> Result<Option<i64>, ParseError> {
+        self.attr(name)
+            .map(|value| parse_i64(name, value))
+            .transpose()
+    }
+
     fn required_u32(&self, name: &str) -> Result<u32, ParseError> {
         let value = self.required_u64(name)?;
         u32::try_from(value).map_err(|_| ParseError::InvalidNumber {
@@ -95,6 +101,16 @@ fn parse_u64(attribute: &str, value: &str) -> Result<u64, ParseError> {
     value
         .trim()
         .parse::<u64>()
+        .map_err(|_| ParseError::InvalidNumber {
+            attribute: attribute.to_string(),
+            value: value.to_string(),
+        })
+}
+
+fn parse_i64(attribute: &str, value: &str) -> Result<i64, ParseError> {
+    value
+        .trim()
+        .parse::<i64>()
         .map_err(|_| ParseError::InvalidNumber {
             attribute: attribute.to_string(),
             value: value.to_string(),
@@ -135,8 +151,8 @@ pub fn parse_preset_xml(xml: &str) -> Result<Preset, ParseError> {
         .map(|element| {
             Ok(AudioTrack {
                 source: element.attr("src").map(str::to_string),
-                start_ms: element.optional_u64("startTime")?,
-                end_ms: element.optional_u64("endTime")?,
+                start_ms: element.optional_i64("startTime")?,
+                end_ms: element.optional_i64("endTime")?,
             })
         })
         .collect::<Result<Vec<_>, ParseError>>()?;
@@ -345,8 +361,8 @@ fn layer_from_element(
         id: element.attr("id").map(str::to_string),
         kind: element.name.clone(),
         label: element.attr("label").map(str::to_string),
-        start_ms: element.optional_u64("startTime").ok().flatten(),
-        end_ms: element.optional_u64("endTime").ok().flatten(),
+        start_ms: element.optional_i64("startTime").ok().flatten(),
+        end_ms: element.optional_i64("endTime").ok().flatten(),
         order,
         depth,
         parent_id: element.attr("parent").map(str::to_string),

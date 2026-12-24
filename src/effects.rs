@@ -17,7 +17,7 @@
 use crate::model::Effect;
 
 /// ID efek yang ditafsirkan renderer tahap ini.
-pub const INTERPRETED_EFFECT_IDS: [&str; 26] = [
+pub const INTERPRETED_EFFECT_IDS: [&str; 36] = [
     "com.alightcreative.effects.tile",
     "com.alightcreative.effects.oscillate3",
     "com.alightcreative.effects.exposure",
@@ -44,6 +44,16 @@ pub const INTERPRETED_EFFECT_IDS: [&str; 26] = [
     "com.alightcreative.effects.lumakey3",
     "com.alightcreative.effects.swing",
     "com.alightcreative.effects.swing2",
+    "com.alightcreative.effects.oscillate",
+    "com.alightcreative.effects.randomdisplace",
+    "com.alightcreative.effects.hueshift",
+    "com.alightcreative.effects.satvib",
+    "com.alightcreative.solidcolor",
+    "com.alightcreative.effects.zoomblur3",
+    "com.alightcreative.effects.lensblur2",
+    "com.alightcreative.effects.sharpen",
+    "com.alightcreative.effects.mirror",
+    "com.alightcreative.effects.dblur",
 ];
 
 pub fn is_interpreted(id: &str) -> bool {
@@ -162,9 +172,57 @@ pub fn oscillate_offset(effect: &Effect, progress: f64, elapsed_seconds: f64) ->
     let freq = effect.value_at("freq", progress, 0.0);
     let mag = effect.value_at("mag", progress, 0.0);
     let phase = effect.value_at("phase", progress, 0.0);
-    let wave = (std::f64::consts::TAU * (freq * elapsed_seconds + phase)).sin();
+    let cycle = (freq * elapsed_seconds + phase).rem_euclid(1.0);
+    let wave = if effect.value_at("type", progress, 0.0).round() == 1.0 {
+        1.0 - 4.0 * (cycle - 0.5).abs()
+    } else {
+        (std::f64::consts::TAU * cycle).sin()
+    };
     let radians = angle.to_radians();
     (mag * wave * radians.cos(), mag * wave * radians.sin())
+}
+
+/// Random Displacement sebagai translasi derau deterministik. Metadata APK
+/// membuktikan mag/evolution/seed/scatter, tetapi rumus native tidak terbuka.
+/// PENDEKATAN: dua sinus tak sefrekuensi memberi gerak halus dan stabil.
+pub fn random_displace_offset(effect: &Effect, progress: f64, elapsed_seconds: f64) -> (f64, f64) {
+    let mag = effect.value_at("mag", progress, 50.0);
+    let evolution = effect.value_at("evolution", progress, 0.0);
+    let seed = effect.value_at("seed", progress, 0.0);
+    let scatter = effect.value_at("scatter", progress, 0.5).clamp(0.0, 1.0);
+    let t = elapsed_seconds + evolution + seed * 17.371;
+    let x = (t * 1.731).sin() * 0.65 + (t * 3.117 + 1.7).sin() * 0.35;
+    let y = (t * 1.379 + 2.3).sin() * 0.65 + (t * 2.719).sin() * 0.35;
+    (mag * x, mag * y * scatter)
+}
+
+/// Rotasi hue matriks YIQ umum, hue dalam derajat. Nilai RGB 0..255.
+pub fn hue_shift(color: [f64; 3], degrees: f64) -> [f64; 3] {
+    let [r, g, b] = color.map(|v| v / 255.0);
+    let y = 0.299 * r + 0.587 * g + 0.114 * b;
+    let i = 0.596 * r - 0.274 * g - 0.322 * b;
+    let q = 0.211 * r - 0.523 * g + 0.312 * b;
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    // Tanda dipilih supaya hue positif bergerak merah -> hijau -> biru
+    // seperti roda warna HSL biasa.
+    let (i2, q2) = (i * cos + q * sin, -i * sin + q * cos);
+    [
+        y + 0.956 * i2 + 0.621 * q2,
+        y - 0.272 * i2 - 0.647 * q2,
+        y - 1.106 * i2 + 1.703 * q2,
+    ]
+    .map(|v| (v * 255.0).clamp(0.0, 255.0))
+}
+
+/// PENDEKATAN saturation/vibrance: saturation menggeser semua warna dari
+/// luminansi, vibrance lebih kuat pada warna yang belum jenuh.
+pub fn saturation_vibrance(color: [f64; 3], saturation: f64, vibrance: f64) -> [f64; 3] {
+    let lum = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2];
+    let max = color[0].max(color[1]).max(color[2]);
+    let min = color[0].min(color[1]).min(color[2]);
+    let chroma = (max - min) / 255.0;
+    let factor = (1.0 + saturation + (vibrance - 1.0) * (1.0 - chroma)).max(0.0);
+    color.map(|channel| (lum + (channel - lum) * factor).clamp(0.0, 255.0))
 }
 
 /// Alpha fade dari inTime dan outTime dalam detik: naik linear selama
@@ -273,6 +331,25 @@ pub fn flip_axis_scale(effect: &Effect, progress: f64) -> (f64, f64) {
     let angle = effect.value_at("angle", progress, 0.0);
     let axis = effect.value_at("axis", progress, 0.0);
     (axis, angle.to_radians().cos())
+}
+
+/// Zoom blur radial. Parameter center/strength/adaptive terkonfirmasi dari
+/// metadata APK; kernel shader persis belum terbukti, jadi ini pendekatan.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZoomBlurParams {
+    pub center: [f64; 2],
+    pub strength: f64,
+    pub adaptive: bool,
+}
+
+impl ZoomBlurParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        Self {
+            center: effect.values_at("centerPoint", progress, [0.5, 0.5]),
+            strength: effect.value_at("strength", progress, 0.15),
+            adaptive: effect.bool_at("adaptive", true),
+        }
+    }
 }
 
 /// Parameter wavewarp2 terhitung. Definisi resmi (bedah APK,
@@ -1166,9 +1243,68 @@ mod tests {
         for id in INTERPRETED_EFFECT_IDS {
             assert!(is_interpreted(id), "{id}");
         }
-        assert_eq!(INTERPRETED_EFFECT_IDS.len(), 26);
+        assert_eq!(INTERPRETED_EFFECT_IDS.len(), 36);
         assert!(!is_interpreted("com.alightcreative.effects.unknown"));
         assert_eq!(short_name("com.alightcreative.effects.tile"), "tile");
+    }
+
+    #[test]
+    fn legacy_oscillate_supports_triangle_wave() {
+        let effect = effect_from(
+            r#"<effect id="com.alightcreative.effects.oscillate" locallyApplied="false">
+                 <property name="angle" type="float" value="0" />
+                 <property name="freq" type="float" value="1" />
+                 <property name="mag" type="float" value="100" />
+                 <property name="type" type="int" value="1" />
+               </effect>"#,
+        );
+        let (x0, y0) = oscillate_offset(&effect, 0.0, 0.0);
+        let (x_quarter, _) = oscillate_offset(&effect, 0.0, 0.25);
+        let (x_half, _) = oscillate_offset(&effect, 0.0, 0.5);
+        assert!(
+            (x0 + 100.0).abs() < 1e-9,
+            "awal siklus segitiga di -mag: {x0}"
+        );
+        assert!(x_quarter.abs() < 1e-9);
+        assert!((x_half - 100.0).abs() < 1e-9);
+        assert_eq!(y0, 0.0);
+    }
+
+    #[test]
+    fn random_displace_is_deterministic_and_seeded() {
+        let effect = effect_from(
+            r#"<effect id="com.alightcreative.effects.randomdisplace" locallyApplied="false">
+                 <property name="mag" type="float" value="50" />
+                 <property name="seed" type="float" value="3" />
+                 <property name="scatter" type="float" value="0.5" />
+               </effect>"#,
+        );
+        let first = random_displace_offset(&effect, 0.0, 1.25);
+        assert_eq!(first, random_displace_offset(&effect, 0.0, 1.25));
+        assert_ne!(first, random_displace_offset(&effect, 0.0, 1.75));
+        assert!(first.0.abs() <= 50.0 && first.1.abs() <= 25.0);
+    }
+
+    #[test]
+    fn hue_shift_rotates_and_preserves_gray() {
+        let red = hue_shift([255.0, 0.0, 0.0], 120.0);
+        assert!(red[1] > red[0] && red[1] > red[2], "merah ~ hijau: {red:?}");
+        let gray = hue_shift([128.0, 128.0, 128.0], 97.0);
+        for channel in gray {
+            assert!((channel - 128.0).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn saturation_vibrance_boosts_low_chroma_more() {
+        let muted = saturation_vibrance([140.0, 120.0, 120.0], 0.0, 2.0);
+        let vivid = saturation_vibrance([255.0, 0.0, 0.0], 0.0, 2.0);
+        assert!(muted[0] - muted[2] > 20.0 - 1e-6);
+        assert!((vivid[0] - 255.0).abs() < 1e-6 && vivid[1].abs() < 1e-6);
+        let gray = saturation_vibrance([90.0, 90.0, 90.0], 1.0, 1.0);
+        for channel in gray {
+            assert!((channel - 90.0).abs() < 1e-6);
+        }
     }
 
     #[test]

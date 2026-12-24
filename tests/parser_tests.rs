@@ -61,6 +61,15 @@ fn parses_synthetic_fixture() {
 }
 
 #[test]
+fn accepts_negative_layer_start_time() {
+    let preset = parse_preset_xml(
+        r#"<scene title="negative" width="720" height="1280" totalTime="3000" fps="30"><shape startTime="-67" endTime="3000" fillType="color" /></scene>"#,
+    )
+    .expect("negative startTime is valid AM data");
+    assert_eq!(preset.layers[0].start_ms, Some(-67));
+}
+
+#[test]
 fn preset_without_audio_reports_no_audio() {
     let preset = parse_preset_xml(
         r#"<scene title="Tanpa Audio" width="720" height="1280" totalTime="3000" fps="30" />"#,

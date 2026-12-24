@@ -29,10 +29,11 @@
 
 use crate::blend::{blend_rgb, BlendingMode};
 use crate::effects::{
-    exposure_lut, fade_alpha, flip_axis_scale, is_interpreted, lift_lut, motion_blur_samples,
-    oscillate_offset, shake_offset, spin_degrees, swing_degrees, CircularRippleParams,
-    FourColorGradientParams, GaussianBlurParams, LumakeyParams, MotionBlurParams, PixelateParams,
-    SwirlParams, TileParams, TransformEffectParams, WarpBlurParams, WavewarpParams, WipeParams,
+    exposure_lut, fade_alpha, flip_axis_scale, hue_shift, is_interpreted, lift_lut,
+    motion_blur_samples, oscillate_offset, random_displace_offset, saturation_vibrance,
+    shake_offset, spin_degrees, swing_degrees, CircularRippleParams, FourColorGradientParams,
+    GaussianBlurParams, LumakeyParams, MotionBlurParams, PixelateParams, SwirlParams, TileParams,
+    TransformEffectParams, WarpBlurParams, WavewarpParams, WipeParams, ZoomBlurParams,
 };
 use crate::model::{Layer, Preset};
 use crate::parser::parse_preset_file;
@@ -803,8 +804,13 @@ fn prepared_affine(
     let ratio_y = out_h as f64 / preset.height.max(1) as f64;
     for effect in layer.effects.iter().filter(|effect| !effect.hidden) {
         match effect.id.as_str() {
-            "com.alightcreative.effects.oscillate3" => {
+            "com.alightcreative.effects.oscillate3" | "com.alightcreative.effects.oscillate" => {
                 let (dx, dy) = oscillate_offset(effect, progress, elapsed_seconds);
+                affine.tx += dx * ratio_x;
+                affine.ty += dy * ratio_y;
+            }
+            "com.alightcreative.effects.randomdisplace" => {
+                let (dx, dy) = random_displace_offset(effect, progress, elapsed_seconds);
                 affine.tx += dx * ratio_x;
                 affine.ty += dy * ratio_y;
             }
@@ -878,6 +884,9 @@ struct LayerSample {
     swirl: Option<SwirlParams>,
     warpblur: Option<WarpBlurParams>,
     four_color: Option<FourColorGradientParams>,
+    hue_shift: Option<f64>,
+    satvib: Option<(f64, f64)>,
+    solid_color: Option<([f64; 3], f64, u8)>,
 }
 
 /// LUT exposure di-cache menurut parameternya: banyak layer dan sampel
@@ -937,6 +946,9 @@ fn layer_sample(
         swirl: None,
         warpblur: None,
         four_color: None,
+        hue_shift: None,
+        satvib: None,
+        solid_color: None,
     };
     for effect in layer.effects.iter().filter(|effect| !effect.hidden) {
         match effect.id.as_str() {
@@ -968,6 +980,30 @@ fn layer_sample(
             }
             "com.alightcreative.fourcolorgradient" => {
                 sample.four_color = Some(FourColorGradientParams::from_effect(effect, progress));
+            }
+            "com.alightcreative.effects.hueshift" => {
+                sample.hue_shift = Some(effect.value_at("hue", progress, 0.0));
+            }
+            "com.alightcreative.effects.satvib" => {
+                sample.satvib = Some((
+                    effect.value_at("saturation", progress, 0.0),
+                    effect.value_at("vib", progress, 1.0),
+                ));
+            }
+            "com.alightcreative.solidcolor" => {
+                let raw = effect
+                    .property("color")
+                    .and_then(|property| property.raw_value.as_deref())
+                    .unwrap_or("#FF2D1EF6");
+                let (_, color) = parse_argb_color(raw).unwrap_or((1.0, [45.0, 30.0, 246.0]));
+                sample.solid_color = Some((
+                    color,
+                    effect.value_at("alpha", progress, 1.0).clamp(0.0, 1.0),
+                    effect
+                        .value_at("blendMode", progress, 0.0)
+                        .round()
+                        .clamp(0.0, 2.0) as u8,
+                ));
             }
             _ => {}
         }
@@ -1069,6 +1105,23 @@ fn sample_layer_pixel(
     }
     if let Some(lut) = &sample.lift {
         color = color.map(|channel| lut[channel.round().clamp(0.0, 255.0) as usize]);
+    }
+    if let Some(degrees) = sample.hue_shift {
+        color = hue_shift(color, degrees);
+    }
+    if let Some((saturation, vibrance)) = sample.satvib {
+        color = saturation_vibrance(color, saturation, vibrance);
+    }
+    if let Some((solid, alpha, mode)) = sample.solid_color {
+        let replacement = match mode {
+            1 => std::array::from_fn(|index| color[index] * solid[index] / 255.0),
+            2 => std::array::from_fn(|index| {
+                255.0 - (255.0 - color[index]) * (255.0 - solid[index]) / 255.0
+            }),
+            _ => solid,
+        };
+        color =
+            std::array::from_fn(|index| color[index] * (1.0 - alpha) + replacement[index] * alpha);
     }
     Some(color)
 }
@@ -2291,6 +2344,13 @@ fn has_post_effect(layer: &Layer, local_time_ms: f64) -> bool {
             "com.alightcreative.effects.gaussianblur" => {
                 GaussianBlurParams::from_effect(effect, progress).strength > 0.001
             }
+            "com.alightcreative.effects.zoomblur3" => {
+                ZoomBlurParams::from_effect(effect, progress).strength.abs() > 0.001
+            }
+            "com.alightcreative.effects.lensblur2"
+            | "com.alightcreative.effects.sharpen"
+            | "com.alightcreative.effects.mirror"
+            | "com.alightcreative.effects.dblur" => true,
             "com.alightcreative.effects.circularripple2" => {
                 CircularRippleParams::from_effect(effect, progress).strength != 0.0
             }
@@ -2340,6 +2400,46 @@ fn apply_post_effects(
                 if params.strength != 0.0 {
                     ripple_surface(backing, &params);
                 }
+            }
+            "com.alightcreative.effects.zoomblur3" => {
+                let params = ZoomBlurParams::from_effect(effect, progress);
+                if params.strength.abs() > 0.001 {
+                    zoom_blur_surface(backing, &params);
+                }
+            }
+            "com.alightcreative.effects.lensblur2" => {
+                // PENDEKATAN: lens blur dipetakan ke Gaussian karena bentuk
+                // aperture shader asli belum terbukti.
+                let strength = effect.value_at("strength", progress, 0.15).abs();
+                let radius = effect.value_at("radius", progress, 0.15).abs();
+                let sigma = (strength * radius * (ctx.out_w as f64).hypot(ctx.out_h as f64) * 0.12)
+                    .clamp(0.0, 64.0);
+                if sigma > 0.05 {
+                    blur_surface(backing, sigma);
+                }
+            }
+            "com.alightcreative.effects.sharpen" => {
+                let strength = effect.value_at("strength", progress, 1.0);
+                let radius = effect.value_at("radius", progress, 1.0);
+                if strength.abs() > 0.001 {
+                    sharpen_surface(backing, strength, radius);
+                }
+            }
+            "com.alightcreative.effects.mirror" => {
+                mirror_surface(
+                    backing,
+                    effect.value_at("type", progress, 0.0).round() as i32,
+                    effect.value_at("offset", progress, 0.0),
+                    effect.value_at("alpha", progress, 1.0).clamp(0.0, 1.0),
+                    effect.value_at("blendMode", progress, 0.0).round() as i32,
+                );
+            }
+            "com.alightcreative.effects.dblur" => {
+                directional_blur_surface(
+                    backing,
+                    effect.value_at("strength", progress, 0.15),
+                    effect.value_at("angle", progress, 0.0),
+                );
             }
             "com.alightcreative.effects.wipe2" => {
                 let params = WipeParams::from_effect(effect, progress);
@@ -2400,6 +2500,133 @@ fn premult_to_surface(surface: &mut Surface, buffer: &[[f32; 4]]) {
             *value = (buffer[index][3] / 255.0).clamp(0.0, 1.0);
         }
     }
+}
+
+/// Sharpen unsharp-mask pendekatan memakai blur yang sama dengan Gaussian.
+fn sharpen_surface(surface: &mut Surface, strength: f64, radius: f64) {
+    let original = surface_to_premult(surface);
+    let mut blurred_surface = Surface {
+        img: surface.img.clone(),
+        alpha: surface.alpha.clone(),
+    };
+    blur_surface(&mut blurred_surface, radius.abs().clamp(0.5, 32.0));
+    let blurred = surface_to_premult(&blurred_surface);
+    let amount = strength.clamp(-4.0, 4.0) as f32;
+    let output: Vec<[f32; 4]> = original
+        .iter()
+        .zip(&blurred)
+        .map(|(source, blur)| {
+            let mut pixel = *source;
+            for channel in 0..3 {
+                pixel[channel] = (source[channel] + (source[channel] - blur[channel]) * amount)
+                    .clamp(0.0, 255.0);
+            }
+            pixel
+        })
+        .collect();
+    premult_to_surface(surface, &output);
+}
+
+/// Mirror horizontal/vertical berdasarkan selector APK (0 horizontal,
+/// 1 vertical). Blend mode 0 normal, 1 multiply, 2 screen; 3/4 didekati
+/// normal karena semantik over/under belum terbukti.
+fn mirror_surface(surface: &mut Surface, kind: i32, offset: f64, alpha: f64, mode: i32) {
+    let source = surface_to_premult(surface);
+    let (width, height) = (surface.img.width() as i32, surface.img.height() as i32);
+    let mut output = source.clone();
+    for y in 0..height {
+        for x in 0..width {
+            let (mx, my) = if kind == 1 {
+                (
+                    x,
+                    (height - 1 - y + (offset * height as f64) as i32).rem_euclid(height),
+                )
+            } else {
+                (
+                    (width - 1 - x + (offset * width as f64) as i32).rem_euclid(width),
+                    y,
+                )
+            };
+            let index = (y * width + x) as usize;
+            let mirrored = source[(my * width + mx) as usize];
+            for channel in 0..3 {
+                let blend = match mode {
+                    1 => source[index][channel] * mirrored[channel] / 255.0,
+                    2 => {
+                        255.0
+                            - (255.0 - source[index][channel]) * (255.0 - mirrored[channel]) / 255.0
+                    }
+                    _ => mirrored[channel],
+                };
+                output[index][channel] =
+                    (source[index][channel] as f64 * (1.0 - alpha) + blend as f64 * alpha) as f32;
+            }
+        }
+    }
+    premult_to_surface(surface, &output);
+}
+
+/// Directional blur pendekatan lima tap sepanjang angle.
+fn directional_blur_surface(surface: &mut Surface, strength: f64, angle: f64) {
+    let source = surface_to_premult(surface);
+    let (width, height) = (surface.img.width() as i32, surface.img.height() as i32);
+    let distance = strength.abs() * (width as f64).hypot(height as f64) * 0.1;
+    if distance < 0.5 {
+        return;
+    }
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let mut output = source.clone();
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0.0_f32; 4];
+            for step in -2..=2 {
+                let factor = step as f64 / 2.0;
+                let sx = (x as f64 + cos * distance * factor).round() as i32;
+                let sy = (y as f64 + sin * distance * factor).round() as i32;
+                let pixel =
+                    source[(sy.clamp(0, height - 1) * width + sx.clamp(0, width - 1)) as usize];
+                for channel in 0..4 {
+                    sum[channel] += pixel[channel];
+                }
+            }
+            output[(y * width + x) as usize] = sum.map(|value| value / 5.0);
+        }
+    }
+    premult_to_surface(surface, &output);
+}
+
+/// Zoom blur radial pendekatan: empat tap dari piksel menuju centerPoint.
+/// Metadata APK menyebut centerPoint/strength/adaptive; jumlah tap dan kurva
+/// kekuatan belum terbukti, jadi sengaja sederhana serta dibatasi.
+fn zoom_blur_surface(surface: &mut Surface, params: &ZoomBlurParams) {
+    let (width, height) = (surface.img.width() as i32, surface.img.height() as i32);
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let source = surface_to_premult(surface);
+    let mut output = source.clone();
+    let center_x = params.center[0].clamp(0.0, 1.0) * (width - 1) as f64;
+    let center_y = (1.0 - params.center[1].clamp(0.0, 1.0)) * (height - 1) as f64;
+    let strength = params.strength.abs().clamp(0.0, 2.0);
+    let taps = if params.adaptive { 4 } else { 3 };
+    let at =
+        |x: i32, y: i32| source[(y.clamp(0, height - 1) * width + x.clamp(0, width - 1)) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0.0_f32; 4];
+            for step in 0..taps {
+                let factor = strength * step as f64 / (taps - 1).max(1) as f64;
+                let sx = (x as f64 + (center_x - x as f64) * factor).round() as i32;
+                let sy = (y as f64 + (center_y - y as f64) * factor).round() as i32;
+                let pixel = at(sx, sy);
+                for channel in 0..4 {
+                    sum[channel] += pixel[channel];
+                }
+            }
+            output[(y * width + x) as usize] = sum.map(|value| value / taps as f32);
+        }
+    }
+    premult_to_surface(surface, &output);
 }
 
 /// Blur Gaussian pendekatan pada backing premultiplied: tiga box blur

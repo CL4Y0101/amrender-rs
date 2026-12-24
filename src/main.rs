@@ -294,10 +294,10 @@ fn print_effect_summary(preset: &amrender_rs::model::Preset) {
     let summaries = preset.effect_summaries();
     let total: usize = summaries.iter().map(|s| s.count).sum();
     println!("Efek: {total} elemen, {} jenis", summaries.len());
-    for summary in summaries.iter().take(8) {
+    for summary in &summaries {
         println!(
             "  {} x{} (keyframe {}, layer {}, properti: {}){}",
-            amrender_rs::effects::short_name(&summary.id),
+            summary.id,
             summary.count,
             summary.keyframe_count,
             summary.layer_kinds.join("/"),
@@ -307,14 +307,6 @@ fn print_effect_summary(preset: &amrender_rs::model::Preset) {
             } else {
                 " [belum ditafsirkan]"
             }
-        );
-    }
-    if summaries.len() > 8 {
-        let rest: usize = summaries.iter().skip(8).map(|s| s.count).sum();
-        println!(
-            "  ... dan {} jenis lain ({} elemen), belum ditafsirkan",
-            summaries.len() - 8,
-            rest
         );
     }
 }

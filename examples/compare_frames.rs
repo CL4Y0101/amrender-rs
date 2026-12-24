@@ -20,6 +20,9 @@ fn compare(actual: &image::RgbaImage, reference: &image::RgbaImage) -> Result<Me
             reference.height()
         ));
     }
+    if actual.width() == 0 || actual.height() == 0 {
+        return Err("gambar kosong tidak dapat dibandingkan".to_string());
+    }
     let mut sum = 0_u64;
     let mut max_error = 0_u8;
     for (actual, reference) in actual.pixels().zip(reference.pixels()) {

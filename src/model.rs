@@ -36,8 +36,8 @@ pub struct MediaSlot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioTrack {
     pub source: Option<String>,
-    pub start_ms: Option<u64>,
-    pub end_ms: Option<u64>,
+    pub start_ms: Option<i64>,
+    pub end_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -967,8 +967,8 @@ pub struct Layer {
     pub id: Option<String>,
     pub kind: String,
     pub label: Option<String>,
-    pub start_ms: Option<u64>,
-    pub end_ms: Option<u64>,
+    pub start_ms: Option<i64>,
+    pub end_ms: Option<i64>,
     pub order: usize,
     pub depth: usize,
     pub parent_id: Option<String>,
