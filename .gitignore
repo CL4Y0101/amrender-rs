@@ -1,0 +1,17 @@
+/target
+*.mp4
+*.mov
+*.webm
+/kerja/
+/workdir/
+/output/
+/renders/
+/cache/
+/folder-cache/
+/assets/
+/replacements/
+manifest.json
+project.xml
+frame.png
+hasil*.png
+.DS_Store

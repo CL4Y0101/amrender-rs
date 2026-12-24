@@ -1,0 +1,17 @@
+[package]
+name = "amrender-rs"
+version = "0.1.0"
+edition = "2021"
+description = "CLI Rust clean-room untuk membaca preset Alight Motion dan menyiapkan render MP4"
+license = "MIT"
+
+[dependencies]
+ureq = { version = "2", default-features = false, features = ["tls", "gzip", "proxy-from-env"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+rqrr = "0.7"
+serde_json = "1"
+ab_glyph = "0.2"
+
+[dev-dependencies]
+qrcode = "0.14"

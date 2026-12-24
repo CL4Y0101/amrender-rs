@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Fixture sintetis buatan sendiri untuk test. Bukan salinan preset nyata. -->
+<scene title="Preset Sintetis &amp; Uji" width="1080" height="1920"
+       exportWidth="1080" exportHeight="1920" totalTime="20599" fps="60">
+  <media uri="amproj:musik-uji.mp3" filename="musik-uji.mp3"
+         title="musik-uji.mp3" type="audio/mpeg" duration="24800000" />
+  <media uri="amproj:foto-satu.webp" type="image/webp" duration="0" />
+  <media uri="amproj:foto-dua.webp" type="image/webp" duration="0" />
+  <media uri="amproj:foto-tiga.webp" type="image/webp" duration="0" />
+
+  <audio id="1" startTime="0" endTime="20599"
+         src="amproj:musik-uji.mp3" outTime="20599" mediaFillMode="fill" />
+
+  <nullobj id="9" label="Nol uji" startTime="0" endTime="9000" mediaFillMode="fill" type="perspective">
+    <transform>
+      <location value="540.000000,960.000000,0.000000" />
+      <scale>
+        <kf t="0.000000" v="1.600000,1.600000" />
+        <kf t="0.500000" v="1.000000,1.000000" e="cubicBezier 0.42 0.0 0.58 1.0" />
+        <kf t="1.000000" v="1.400000,1.400000" />
+      </scale>
+      <rotation>
+        <kf t="0.000000" v="0.000000" />
+        <kf t="1.000000" v="5.000000" />
+      </rotation>
+    </transform>
+  </nullobj>
+  <shape id="10" label="Foto utama" startTime="0" endTime="5000" parent="9"
+         fillType="media" fillImage="amproj:foto-satu.webp" mediaFillMode="fill" s=".rect">
+    <transform>
+      <opacity>
+        <kf t="0.000000" v="0.000000" />
+        <kf t="0.250000" v="1.000000" />
+      </opacity>
+    </transform>
+    <property name="size" type="vec2" value="540.000000,960.000000" />
+    <effect id="com.alightcreative.effects.tile" locallyApplied="false">
+      <property name="scale" type="float" value="1.000000" />
+      <property name="phase" type="float" value="0.000000" />
+      <property name="mirror" type="bool" value="true" />
+      <property name="vertoffs" type="bool" value="false" />
+      <property name="angle" type="float" value="0.000000" />
+    </effect>
+    <effect id="com.alightcreative.effects.exposure" locallyApplied="false">
+      <property name="exposure" type="float">
+        <kf t="0.000000" v="0.200000" />
+        <kf t="1.000000" v="0.000000" />
+      </property>
+      <property name="gamma" type="float" value="1.000000" />
+      <property name="offset" type="float" value="0.000000" />
+    </effect>
+    <effect id="com.alightcreative.effects.oscillate3" locallyApplied="false">
+      <property name="angle" type="float" value="90.000000" />
+      <property name="freq" type="float" value="0.300000" />
+      <property name="mag" type="float">
+        <kf t="0.000000" v="65.000000" />
+        <kf t="1.000000" v="0.000000" />
+      </property>
+      <property name="phase" type="float" value="0.000000" />
+    </effect>
+  </shape>
+  <shape id="11" label="Foto utama" startTime="5000" endTime="9000"
+         fillType="media" fillImage="amproj:foto-satu.webp" mediaFillMode="fill" s=".rect" />
+  <shape id="12" label="Foto kedua" startTime="9000" endTime="14000"
+         fillType="media" fillImage="amproj:foto-dua.webp" mediaFillMode="fill" s=".rect">
+    <effect id="com.alightcreative.effects.motionblur4" locallyApplied="false">
+      <property name="tune" type="float" value="1.000000" />
+      <property name="usePos" type="bool" value="true" />
+    </effect>
+  </shape>
+  <shape id="13" label="Foto ketiga" startTime="14000" endTime="20599"
+         fillType="media" fillImage="amproj:foto-tiga.webp" mediaFillMode="fill" s=".rect" />
+  <shape id="14" label="Latar warna" startTime="0" endTime="20599"
+         fillType="color" mediaFillMode="fill" s=".roundrect">
+    <transform>
+      <location value="270.000000,480.000000,0.000000" />
+    </transform>
+    <fillColor value="#ff336699" />
+    <property name="size" type="vec2" value="135.000000,240.000000" />
+    <property name="cornerRadius" type="float" value="25.000000" />
+  </shape>
+  <shape id="16" label="Gradien uji" startTime="14000" endTime="20599"
+         fillType="gradient" mediaFillMode="stretch" s=".rect">
+    <transform>
+      <location value="810.000000,1440.000000,0.000000" />
+      <scale value="2.000000,2.000000" />
+    </transform>
+    <fillColor value="#ff9dd4d8" />
+    <property name="size" type="vec2" value="100.000000,100.000000" />
+  </shape>
+
+  <embedScene id="15" label="Grup uji" startTime="0" endTime="3000"
+              fillType="intrinsic" mediaFillMode="fill">
+    <transform>
+      <location value="540.000000,960.000000,0.000000" />
+    </transform>
+    <scene title="" width="1080" height="1920" totalTime="3000" fps="60">
+      <text id="20" startTime="0" endTime="3000" fillType="color" mediaFillMode="fill"
+            size="18.000000" font="imported?name=FontUji-Bold.ttf" wrapWidth="512" align="center">
+        <transform>
+          <location value="540.000000,910.000000,0.000000" />
+          <scale value="2.000000,2.000000" />
+          <opacity>
+            <kf t="0.000000" v="0.000000" />
+            <kf t="1.000000" v="1.000000" />
+          </opacity>
+        </transform>
+        <border direction="outside" id="1">
+          <color value="#ff000000" />
+          <size value="7.000000" />
+        </border>
+        <shadow direction="outside">
+          <offset value="0.000000,9.000000" />
+        </shadow>
+        <content>UJI</content>
+      </text>
+    </scene>
+  </embedScene>
+</scene>
