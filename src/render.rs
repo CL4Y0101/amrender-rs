@@ -851,17 +851,33 @@ fn prepared_affine(
                 let (axis_degrees, axis_scale) = flip_axis_scale(effect, progress);
                 let radians = axis_degrees.to_radians();
                 let (sin, cos) = radians.sin_cos();
-                // R(axis) * diag(1, axis_scale) * R(-axis): komponen
-                // sepanjang sumbu tetap, tegak lurus menyusut.
-                let flip = Affine {
-                    a: cos * cos + axis_scale * sin * sin,
-                    b: (1.0 - axis_scale) * sin * cos,
-                    c: (1.0 - axis_scale) * sin * cos,
-                    d: sin * sin + axis_scale * cos * cos,
+                // Pengukuran fixture web: axis=0 memutar terhadap sumbu Y,
+                // sehingga lebar (X) menyusut cos(angle), bukan tinggi.
+                // R(axis) * diag(axis_scale, 1) * R(-axis).
+                let mut flip = Affine {
+                    a: axis_scale * cos * cos + sin * sin,
+                    b: (axis_scale - 1.0) * sin * cos,
+                    c: (axis_scale - 1.0) * sin * cos,
+                    d: axis_scale * sin * sin + cos * cos,
                     tx: 0.0,
                     ty: 0.0,
                     opacity: 1.0,
                 };
+                // Fixture web axis=0 menunjukkan kemiringan tepi
+                // dy/dx = -0,14*tan(angle). Dalam matriks sebelum
+                // kompresi X ini setara shear c=-0,14*sin(angle).
+                // PENDEKATAN: konstanta perspektif dikalibrasi pada kanvas
+                // 720x1280; zdist/crop lain masih perlu fixture terpisah.
+                let perspective = 0.14 * effect.value_at("angle", progress, 0.0).to_radians().sin();
+                flip.a += perspective * sin * cos;
+                flip.b += perspective * sin * sin;
+                flip.c -= perspective * cos * cos;
+                flip.d -= perspective * cos * sin;
+                if axis_degrees.rem_euclid(180.0).abs() < 1e-6 {
+                    flip.tx += 0.02
+                        * out_w as f64
+                        * (2.0 * effect.value_at("angle", progress, 0.0).to_radians()).sin();
+                }
                 affine = flip.compose(affine);
             }
             "com.alightcreative.effects.fade" => {
@@ -1242,6 +1258,7 @@ struct SceneContext<'a> {
     slot_position: &'a std::collections::HashMap<String, usize>,
     bases: &'a [image::RgbImage],
     frame_interval_ms: f64,
+    temporal_motion_blur: bool,
     out_w: u32,
     out_h: u32,
     media_drawn: bool,
@@ -1277,10 +1294,11 @@ fn draw_media_layer(
     // dipetakan ke jalur subframe yang sama. Perbedaan semantik antar
     // versi di luar parameter itu belum diketahui, pendekatan dicatat
     // di docs/format-notes.md.
-    let motion_blur = layer
-        .effects
-        .iter()
-        .filter(|effect| !effect.hidden)
+    let motion_blur = ctx
+        .temporal_motion_blur
+        .then(|| layer.effects.iter().filter(|effect| !effect.hidden))
+        .into_iter()
+        .flatten()
         .find(|effect| {
             matches!(
                 effect.id.as_str(),
@@ -1637,7 +1655,11 @@ fn shape_bbox(ctx: &SceneContext, layer: &Layer, affine: Affine) -> (u32, u32, u
 /// bawah, jadi tidak pernah dibuka backing store untuknya.
 fn is_adjustment_shape(ctx: &SceneContext, layer: &Layer) -> bool {
     layer.fill_type.as_deref() == Some("color")
-        && ctx.media_drawn
+        && (ctx.media_drawn
+            || layer
+                .effects
+                .iter()
+                .any(|effect| !effect.hidden && effect.id == "com.alightcreative.effects.lift"))
         && layer
             .effects
             .iter()
@@ -3211,6 +3233,7 @@ fn timing_frame(
         bases,
         time_ms,
         frame_interval_ms,
+        true,
         out_w,
         out_h,
     )
@@ -3224,6 +3247,7 @@ fn timing_frame_with_parents(
     bases: &[image::RgbImage],
     time_ms: f64,
     frame_interval_ms: f64,
+    temporal_motion_blur: bool,
     out_w: u32,
     out_h: u32,
 ) -> image::RgbImage {
@@ -3234,6 +3258,7 @@ fn timing_frame_with_parents(
         slot_position,
         bases,
         frame_interval_ms,
+        temporal_motion_blur,
         out_w,
         out_h,
         media_drawn: false,
@@ -3338,6 +3363,7 @@ pub fn render_workdir_frame(
             &bases,
             time_ms,
             1000.0 / preset.fps.max(1) as f64,
+            false,
             out_w,
             out_h,
         )
@@ -3495,6 +3521,7 @@ pub fn render_workdir(
                 &bases,
                 time * 1000.0,
                 1000.0 / fps as f64,
+                true,
                 out_w,
                 out_h,
             )
@@ -4265,8 +4292,9 @@ mod tests {
 
     #[test]
     fn timing_frame_motionblur3_and_four_color_tail() {
-        // motionblur3 dipetakan ke jalur subframe yang sama seperti
-        // motionblur4: tepi layer bergerak jadi campuran.
+        // Motionblur3 legacy memakai jalur subframe yang sama sebagai
+        // pendekatan renderer video; renderFrame web statis tidak
+        // menjalankan motion blur temporal.
         let positions: std::collections::HashMap<String, usize> =
             [("amproj:a.webp".to_string(), 0)].into_iter().collect();
         let bases = vec![image::RgbImage::from_pixel(20, 20, image::Rgb([200, 0, 0]))];
