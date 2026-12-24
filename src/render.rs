@@ -19,16 +19,20 @@
 //! hasilnya di-blend melawan komposisi di bawah. Mode exclude dan
 //! mode tak dikenal dilaporkan belum ditafsirkan. Efek di luar
 //! inventaris itu dan geometri persis layer belum ditiru dan
-//! dilaporkan di laporan render. Gambar slot diperlakukan menutupi penuh
-//! kanvas pada scale 1 sebagai pendekatan yang dicatat di
-//! docs/format-notes.md.
+//! dilaporkan di laporan render. Geometri konten media mengikuti
+//! properti size shape sebagai setengah bentang dari tengahnya, jadi
+//! skala efektif adalah skala transformasi kali 2 * size / dimensi
+//! preset. Atribut locallyApplied pada elemen efek adalah warisan
+//! format yang tidak dibaca jalur render aplikasi versi 5 (bedah APK
+//! tahap 3 di docs/rea-alight-motion-apk.md), jadi renderer
+//! mengabaikannya sama seperti aplikasi.
 
 use crate::blend::{blend_rgb, BlendingMode};
 use crate::effects::{
     exposure_lut, fade_alpha, flip_axis_scale, is_interpreted, lift_lut, motion_blur_samples,
-    oscillate_offset, shake_offset, spin_degrees, CircularRippleParams, FourColorGradientParams,
-    GaussianBlurParams, MotionBlurParams, PixelateParams, SwirlParams, TileParams,
-    TransformEffectParams, WarpBlurParams, WavewarpParams, WipeParams,
+    oscillate_offset, shake_offset, spin_degrees, swing_degrees, CircularRippleParams,
+    FourColorGradientParams, GaussianBlurParams, LumakeyParams, MotionBlurParams, PixelateParams,
+    SwirlParams, TileParams, TransformEffectParams, WarpBlurParams, WavewarpParams, WipeParams,
 };
 use crate::model::{Layer, Preset};
 use crate::parser::parse_preset_file;
@@ -589,6 +593,28 @@ fn layer_affine(
     }
 }
 
+/// Geometri konten media dari properti `size` shape. Size adalah
+/// setengah bentang shape dari tengahnya dalam piksel preset (bukti:
+/// shape media 540x960 pada kanvas 1080x1920 menutupi penuh kanvas,
+/// dan shape 540x960 berskala 2/3 pada kanvas 720x1280 juga tepat
+/// menutupi penuh). Affine sampling memetakan koordinat kanvas ke
+/// kanvas, jadi skala efektif konten adalah skala transformasi kali
+/// (2 * size / dimensi preset). Tanpa properti size faktornya 1,
+/// konten menutupi penuh kanvas pada scale 1 seperti sebelumnya.
+/// Faktor diterapkan pada kolom matriks (M * diag(fx, fy)) supaya
+/// rotasi tetap mengelilingi tengah layer.
+fn media_geometry_affine(mut affine: Affine, layer: &Layer, preset: &Preset) -> Affine {
+    if let Some((size_w, size_h)) = layer.size {
+        let fx = 2.0 * size_w / preset.width.max(1) as f64;
+        let fy = 2.0 * size_h / preset.height.max(1) as f64;
+        affine.a *= fx;
+        affine.c *= fx;
+        affine.b *= fy;
+        affine.d *= fy;
+    }
+    affine
+}
+
 /// Gambar dasar slot untuk jalur timing: crop tengah rasio output lalu
 /// diskalakan ke ukuran output dengan filter Triangle. Sampling
 /// bilinear titik dari resolusi asli menimbulkan moire pada gambar detail,
@@ -710,7 +736,7 @@ fn prepared_affine(
         .unwrap_or(0.0);
     let ratio_x = out_w as f64 / preset.width.max(1) as f64;
     let ratio_y = out_h as f64 / preset.height.max(1) as f64;
-    for effect in &layer.effects {
+    for effect in layer.effects.iter().filter(|effect| !effect.hidden) {
         match effect.id.as_str() {
             "com.alightcreative.effects.oscillate3" => {
                 let (dx, dy) = oscillate_offset(effect, progress, elapsed_seconds);
@@ -735,6 +761,20 @@ fn prepared_affine(
                     opacity: 1.0,
                 };
                 affine = spin.compose(affine);
+            }
+            "com.alightcreative.effects.swing" | "com.alightcreative.effects.swing2" => {
+                let radians = swing_degrees(effect, progress, elapsed_seconds).to_radians();
+                let (sin, cos) = radians.sin_cos();
+                let swing = Affine {
+                    a: cos,
+                    b: -sin,
+                    c: sin,
+                    d: cos,
+                    tx: 0.0,
+                    ty: 0.0,
+                    opacity: 1.0,
+                };
+                affine = swing.compose(affine);
             }
             "com.alightcreative.effects.flip3" => {
                 let (axis_degrees, axis_scale) = flip_axis_scale(effect, progress);
@@ -769,7 +809,7 @@ struct LayerSample {
     tile: Option<TileParams>,
     exposure: Option<std::sync::Arc<[f64; 256]>>,
     lift: Option<std::sync::Arc<[f64; 256]>>,
-    wavewarp: Option<WavewarpParams>,
+    wavewarp: Vec<WavewarpParams>,
     swirl: Option<SwirlParams>,
     warpblur: Option<WarpBlurParams>,
     four_color: Option<FourColorGradientParams>,
@@ -828,12 +868,12 @@ fn layer_sample(
         tile: None,
         exposure: None,
         lift: None,
-        wavewarp: None,
+        wavewarp: Vec::new(),
         swirl: None,
         warpblur: None,
         four_color: None,
     };
-    for effect in &layer.effects {
+    for effect in layer.effects.iter().filter(|effect| !effect.hidden) {
         match effect.id.as_str() {
             "com.alightcreative.effects.tile" => {
                 sample.tile = Some(TileParams::from_effect(effect, progress));
@@ -849,7 +889,11 @@ fn layer_sample(
                 sample.lift = Some(cached_lift_lut(effect.value_at("fill", progress, 0.0)));
             }
             "com.alightcreative.effects.wavewarp2" => {
-                sample.wavewarp = Some(WavewarpParams::from_effect(effect, progress))
+                // Preset nyata menumpuk dua wavewarp2 pada satu
+                // layer; semuanya diterapkan berurutan.
+                sample
+                    .wavewarp
+                    .push(WavewarpParams::from_effect(effect, progress));
             }
             "com.alightcreative.effects.swirl4" => {
                 sample.swirl = Some(SwirlParams::from_effect(effect, progress))
@@ -893,17 +937,27 @@ fn sample_layer_pixel(
     let ratio_x = out_w as f64 / preset.width.max(1) as f64;
     let ratio_y = out_h as f64 / preset.height.max(1) as f64;
     // Efek koordinat bekerja pada titik ternormalisasi kanvas.
-    if sample.swirl.is_some() || sample.wavewarp.is_some() || sample.warpblur.is_some() {
+    if sample.swirl.is_some() || !sample.wavewarp.is_empty() || sample.warpblur.is_some() {
         let (mut nx, mut ny) = (src_x / out_w as f64, src_y / out_h as f64);
         if let Some(swirl) = sample.swirl {
             (nx, ny) = swirl.point(nx, ny);
         }
         src_x = nx * out_w as f64;
         src_y = ny * out_h as f64;
-        if let Some(wavewarp) = sample.wavewarp {
-            let (ox, oy) = wavewarp.offset(nx, ny);
-            src_x -= ox * ratio_x;
-            src_y -= oy * ratio_y;
+        // Wavewarp: st layerNorm didekati koordinat sumber
+        // ternormalisasi kanvas sumbu y ke atas, screenSpace memakai
+        // koordinat piksel tujuan. Geseran ternormalisasi layar
+        // ditambahkan ke titik sampel, y dibalik ke koordinat
+        // output y ke bawah.
+        for wavewarp in &sample.wavewarp {
+            let (st_x, st_y) = if wavewarp.screen_space {
+                (x as f64 / out_w as f64, 1.0 - y as f64 / out_h as f64)
+            } else {
+                (nx, 1.0 - ny)
+            };
+            let (ox, oy) = wavewarp.offset(st_x, st_y);
+            src_x += ox * out_w as f64;
+            src_y -= oy * out_h as f64;
         }
     }
     let base_ratio_x = base.width() as f64 / out_w as f64;
@@ -1108,6 +1162,7 @@ fn draw_media_layer(
     let motion_blur = layer
         .effects
         .iter()
+        .filter(|effect| !effect.hidden)
         .find(|effect| {
             matches!(
                 effect.id.as_str(),
@@ -1124,23 +1179,31 @@ fn draw_media_layer(
     let samples = match motion_blur {
         Some(params) if shutter_ms > 0.0 => {
             let freeze = Some((local_time_ms, params));
-            let start = prepared_affine(
-                preset,
-                ctx.parents,
+            let start = media_geometry_affine(
+                prepared_affine(
+                    preset,
+                    ctx.parents,
+                    layer,
+                    local_time_ms - shutter_ms / 2.0,
+                    out_w,
+                    out_h,
+                    freeze,
+                ),
                 layer,
-                local_time_ms - shutter_ms / 2.0,
-                out_w,
-                out_h,
-                freeze,
+                preset,
             );
-            let end = prepared_affine(
-                preset,
-                ctx.parents,
+            let end = media_geometry_affine(
+                prepared_affine(
+                    preset,
+                    ctx.parents,
+                    layer,
+                    local_time_ms + shutter_ms / 2.0,
+                    out_w,
+                    out_h,
+                    freeze,
+                ),
                 layer,
-                local_time_ms + shutter_ms / 2.0,
-                out_w,
-                out_h,
-                freeze,
+                preset,
             );
             motion_blur_samples(affine_motion(&start, &end, out_w, out_h))
         }
@@ -1156,7 +1219,7 @@ fn draw_media_layer(
             out_h,
             None,
         );
-        sample.affine = prefix.compose(sample.affine);
+        sample.affine = prefix.compose(media_geometry_affine(sample.affine, layer, preset));
         sample.affine.opacity *= ctx.opacity_scale;
         let coverage = sample.affine.opacity;
         if coverage <= 0.0 {
@@ -1186,7 +1249,7 @@ fn draw_media_layer(
             out_h,
             Some((local_time_ms, params)),
         );
-        sample.affine = prefix.compose(sample.affine);
+        sample.affine = prefix.compose(media_geometry_affine(sample.affine, layer, preset));
         sample.affine.opacity *= ctx.opacity_scale;
         let alpha = sample.affine.opacity * weight;
         if alpha <= 0.0 {
@@ -1225,12 +1288,21 @@ fn draw_media_layer(
     ctx.media_drawn = true;
 }
 
-/// Shape warna ber-efek penyesuaian (lift, wavewarp2, warpblur) di atas
-/// media yang sudah digambar diperlakukan sebagai lapisan penyesuaian:
-/// efeknya diterapkan ke kanvas di bawahnya dan fill-nya tidak digambar
-/// solid. Ini pendekatan dari pengamatan preset nyata, shape seperti
-/// itu berlabel efek dan tidak tampil sebagai blok warna solid pada
-/// hasil render referensi; dicatat di docs/format-notes.md.
+/// Shape warna ber-efek penyesuaian di atas media yang sudah
+/// digambar. Semantik aslinya dari definisi efek resmi (bedah
+/// APK): lift adalah Copy Background, keluarannya campuran
+/// komposisi di bawah yang dimask alpha konten elemen dan konten
+/// elemen sendiri sebesar fill, jadi shape seperti ini menyalin
+/// latar lalu efek berikutnya (wavewarp2, transform, pixelate2)
+/// bekerja pada salinan itu di lapisan backing elemen. Opacity
+/// elemen diterapkan sesudah efek saat backing dikompositkan ke
+/// komposisi, jadi opacity yang memudar melemahkan seluruh hasil
+/// penyesuaian. Sebelumnya opacity ini diabaikan dan lift
+/// ditafsirkan sebagai pengangkat titik hitam, penyebab utama
+/// selisih wilayah pixelate2 dan transform preset Pak Ko Di:
+/// shape-nya beropacity memudar 1 ke 0 sambil scale transform
+/// naik 1 ke 1,7, hasil web campuran salinan terzoom terpixelate
+/// di atas gambar asal, hasil lama zoom pixelate kekuatan penuh.
 fn apply_adjustment_shape(
     ctx: &SceneContext,
     canvas: &mut Surface,
@@ -1250,46 +1322,106 @@ fn apply_adjustment_shape(
         ctx.out_h,
         None,
     );
+    let opacity = (affine.opacity * ctx.opacity_scale).clamp(0.0, 1.0);
+    if opacity <= 0.0 {
+        return;
+    }
     let (bbox_x0, bbox_y0, bbox_x1, bbox_y1) = shape_bbox(ctx, layer, affine);
-    for effect in &layer.effects {
-        match effect.id.as_str() {
-            "com.alightcreative.effects.lift" => {
-                let lut = lift_lut(effect.value_at("fill", progress, 0.0));
-                for y in bbox_y0..bbox_y1 {
-                    for x in bbox_x0..bbox_x1 {
-                        let pixel = canvas.img.get_pixel_mut(x, y);
-                        for c in 0..3 {
-                            pixel[c] = lut[pixel[c] as usize].round() as u8;
-                        }
+    let region = Some((bbox_x0, bbox_y0, bbox_x1, bbox_y1));
+    // Backing elemen: konten shape warna premultiplied, alpha dari
+    // geometri shape. Efek bekerja berurutan pada backing ini.
+    let mut work = Surface::transparent(ctx.out_w, ctx.out_h);
+    let (fill_alpha, fill) = layer
+        .fill_color
+        .as_deref()
+        .and_then(parse_argb_color)
+        .unwrap_or((1.0, [255.0, 255.0, 255.0]));
+    let (half_w, half_h) = layer.size.unwrap_or((
+        ctx.preset.width as f64 / 2.0,
+        ctx.preset.height as f64 / 2.0,
+    ));
+    let det = affine.a * affine.d - affine.b * affine.c;
+    if det.abs() < 1e-9 {
+        return;
+    }
+    let center = (ctx.out_w as f64 / 2.0, ctx.out_h as f64 / 2.0);
+    if let Some(alpha_map) = &mut work.alpha {
+        for y in bbox_y0..bbox_y1 {
+            for x in bbox_x0..bbox_x1 {
+                let dx = x as f64 + 0.5 - center.0 - affine.tx;
+                let dy = y as f64 + 0.5 - center.1 - affine.ty;
+                let lx = (affine.d * dx - affine.b * dy) / det / ratio_x;
+                let ly = (-affine.c * dx + affine.a * dy) / det / ratio_y;
+                if lx.abs() <= half_w && ly.abs() <= half_h {
+                    let index = (y * ctx.out_w + x) as usize;
+                    alpha_map[index] = fill_alpha as f32;
+                    let pixel = work.img.get_pixel_mut(x, y);
+                    for c in 0..3 {
+                        pixel[c] = (fill[c] * fill_alpha).round() as u8;
                     }
                 }
             }
-            "com.alightcreative.effects.wavewarp2" => {
-                let wavewarp = WavewarpParams::from_effect(effect, progress);
-                let source = canvas.img.clone();
-                for y in bbox_y0..bbox_y1 {
-                    for x in bbox_x0..bbox_x1 {
-                        let (nx, ny) = (x as f64 / ctx.out_w as f64, y as f64 / ctx.out_h as f64);
-                        let (ox, oy) = wavewarp.offset(nx, ny);
-                        if let Some(color) = sample_bilinear(
-                            &source,
-                            x as f64 - ox * ratio_x,
-                            y as f64 - oy * ratio_y,
-                        ) {
-                            let pixel = canvas.img.get_pixel_mut(x, y);
-                            for c in 0..3 {
-                                pixel[c] = color[c].round() as u8;
-                            }
-                        }
+        }
+    }
+    // Komposisi di bawah sebelum elemen ini, sumber lift.
+    let comp = surface_to_premult(canvas);
+    for effect in layer.effects.iter().filter(|effect| !effect.hidden) {
+        match effect.id.as_str() {
+            "com.alightcreative.effects.lift" => {
+                // Copy Background: keluaran campuran comp yang
+                // dimask alpha konten saat ini dan konten sendiri
+                // sebesar fill.
+                let fill_mix = effect.value_at("fill", progress, 0.0).clamp(0.0, 1.0) as f32;
+                let mut buffer = surface_to_premult(&work);
+                for (index, pixel) in buffer.iter_mut().enumerate() {
+                    let content_alpha = pixel[3] / 255.0;
+                    for c in 0..4 {
+                        pixel[c] =
+                            comp[index][c] * content_alpha * (1.0 - fill_mix) + pixel[c] * fill_mix;
                     }
                 }
+                premult_to_surface(&mut work, &buffer);
+            }
+            "com.alightcreative.effects.wavewarp2" => {
+                let wavewarp = WavewarpParams::from_effect(effect, progress);
+                let source = surface_to_premult(&work);
+                let mut target = source.clone();
+                for y in bbox_y0..bbox_y1 {
+                    for x in bbox_x0..bbox_x1 {
+                        // st layerNorm dari koordinat lokal shape,
+                        // atau screenNorm piksel tujuan bila
+                        // screenSpace; sumbu y ke atas.
+                        let (st_x, st_y) = if wavewarp.screen_space {
+                            (
+                                x as f64 / ctx.out_w as f64,
+                                1.0 - y as f64 / ctx.out_h as f64,
+                            )
+                        } else {
+                            let dx = x as f64 + 0.5 - center.0 - affine.tx;
+                            let dy = y as f64 + 0.5 - center.1 - affine.ty;
+                            let lx = (affine.d * dx - affine.b * dy) / det / ratio_x;
+                            let ly = (-affine.c * dx + affine.a * dy) / det / ratio_y;
+                            (lx / (2.0 * half_w) + 0.5, 0.5 - ly / (2.0 * half_h))
+                        };
+                        let (ox, oy) = wavewarp.offset(st_x, st_y);
+                        target[(y * ctx.out_w + x) as usize] = sample_premult_bilinear(
+                            &source,
+                            ctx.out_w,
+                            ctx.out_h,
+                            x as f64 + ox * ctx.out_w as f64,
+                            y as f64 - oy * ctx.out_h as f64,
+                        );
+                    }
+                }
+                premult_to_surface(&mut work, &target);
             }
             "com.alightcreative.effects.warpblur" => {
                 let warp = WarpBlurParams::from_effect(effect, progress);
                 if warp.intensity <= 0.0 {
                     continue;
                 }
-                let source = canvas.img.clone();
+                let source = surface_to_premult(&work);
+                let mut target = source.clone();
                 for y in bbox_y0..bbox_y1 {
                     for x in bbox_x0..bbox_x1 {
                         let (nx, ny) = (x as f64 / ctx.out_w as f64, y as f64 / ctx.out_h as f64);
@@ -1299,61 +1431,46 @@ fn apply_adjustment_shape(
                             warp.parr[0] * warp.intensity * 0.5 * ratio_x,
                             warp.parr[1] * warp.intensity * 0.5 * ratio_y,
                         );
-                        let mut sum = [0.0; 3];
-                        let mut taps = 0.0;
+                        let mut sum = [0.0_f32; 4];
                         for (sx, sy) in [(cx - tx, cy - ty), (cx, cy), (cx + tx, cy + ty)] {
-                            if let Some(tap) = sample_bilinear(&source, sx, sy) {
-                                for c in 0..3 {
-                                    sum[c] += tap[c];
-                                }
-                                taps += 1.0;
+                            let tap =
+                                sample_premult_bilinear(&source, ctx.out_w, ctx.out_h, sx, sy);
+                            for c in 0..4 {
+                                sum[c] += tap[c];
                             }
                         }
-                        if taps > 0.0 {
-                            let pixel = canvas.img.get_pixel_mut(x, y);
-                            for c in 0..3 {
-                                pixel[c] = (sum[c] / taps).round() as u8;
-                            }
+                        let index = (y * ctx.out_w + x) as usize;
+                        for c in 0..4 {
+                            target[index][c] = sum[c] / 3.0;
                         }
                     }
                 }
+                premult_to_surface(&mut work, &target);
             }
             "com.alightcreative.effects.transform" => {
-                // Shape penyesuaian ber-efek transform men-zoom
-                // komposisi di bawahnya (preset Pak Ko Di: scale
-                // 1 ke 1,7 sambil opacity shape memudar). Diterapkan
-                // ke wilayah kotak pembatas shape; alpha efek
-                // mencampur hasil ke komposisi asal.
                 let params = TransformEffectParams::from_effect(effect, progress);
-                transform_surface(
-                    canvas,
-                    &params,
-                    ratio_x,
-                    ratio_y,
-                    Some((bbox_x0, bbox_y0, bbox_x1, bbox_y1)),
-                );
+                transform_surface(&mut work, &params, ratio_x, ratio_y, region);
             }
             "com.alightcreative.effects.pixelate2" => {
                 let params = PixelateParams::from_effect(effect, progress);
-                if params.size > 0.0 && params.vignette > 0.0 {
-                    pixelate_surface(
-                        canvas,
-                        &params,
-                        ratio_x,
-                        ratio_y,
-                        Some((bbox_x0, bbox_y0, bbox_x1, bbox_y1)),
-                    );
+                if params.size > 0.0 {
+                    pixelate_surface(&mut work, &params, ratio_x, ratio_y, region);
                 }
             }
             "com.alightcreative.effects.wipe2" => {
-                // Wipe pada shape penyesuaian memask komposisi di
-                // bawahnya ke pita wipe, pendekatan matte.
                 let params = WipeParams::from_effect(effect, progress);
-                wipe_surface(canvas, &params, Some((bbox_x0, bbox_y0, bbox_x1, bbox_y1)));
+                wipe_surface(&mut work, &params, region);
+            }
+            "com.alightcreative.effects.lumakey"
+            | "com.alightcreative.effects.lumakey2"
+            | "com.alightcreative.effects.lumakey3" => {
+                let params = LumakeyParams::from_effect(effect, progress);
+                lumakey_surface(&mut work, &params, region);
             }
             _ => {}
         }
     }
+    composite_backing(canvas, &work, &BlendingMode::Normal, opacity);
 }
 
 /// Kotak pembatas output shape dari geometri dan affine-nya, supaya
@@ -1396,24 +1513,31 @@ fn shape_bbox(ctx: &SceneContext, layer: &Layer, affine: Affine) -> (u32, u32, u
 }
 
 /// Apakah shape ini lapisan penyesuaian: shape warna ber-efek comp
-/// (lift, wavewarp2, warpblur, transform, pixelate2, wipe2) di atas
+/// (lift, wavewarp2, warpblur, transform, pixelate2, wipe2, lumakey) di atas
 /// media yang sudah digambar.
 /// Shape seperti ini menerapkan efeknya langsung ke komposisi di
 /// bawah, jadi tidak pernah dibuka backing store untuknya.
 fn is_adjustment_shape(ctx: &SceneContext, layer: &Layer) -> bool {
     layer.fill_type.as_deref() == Some("color")
         && ctx.media_drawn
-        && layer.effects.iter().any(|effect| {
-            matches!(
-                effect.id.as_str(),
-                "com.alightcreative.effects.lift"
-                    | "com.alightcreative.effects.wavewarp2"
-                    | "com.alightcreative.effects.warpblur"
-                    | "com.alightcreative.effects.transform"
-                    | "com.alightcreative.effects.pixelate2"
-                    | "com.alightcreative.effects.wipe2"
-            )
-        })
+        && layer
+            .effects
+            .iter()
+            .filter(|effect| !effect.hidden)
+            .any(|effect| {
+                matches!(
+                    effect.id.as_str(),
+                    "com.alightcreative.effects.lift"
+                        | "com.alightcreative.effects.wavewarp2"
+                        | "com.alightcreative.effects.warpblur"
+                        | "com.alightcreative.effects.transform"
+                        | "com.alightcreative.effects.pixelate2"
+                        | "com.alightcreative.effects.wipe2"
+                        | "com.alightcreative.effects.lumakey"
+                        | "com.alightcreative.effects.lumakey2"
+                        | "com.alightcreative.effects.lumakey3"
+                )
+            })
 }
 
 /// Gambar shape warna atau gradien sebagai konten scene. Geometri size
@@ -1440,7 +1564,7 @@ fn draw_shape_layer(
     let has_four_color = layer
         .effects
         .iter()
-        .any(|effect| effect.id == "com.alightcreative.fourcolorgradient");
+        .any(|effect| !effect.hidden && effect.id == "com.alightcreative.fourcolorgradient");
     let (fill_alpha, fill) = match layer.fill_color.as_deref().and_then(parse_argb_color) {
         Some(parsed) => parsed,
         None if has_four_color => (1.0, [255.0, 255.0, 255.0]),
@@ -1475,7 +1599,20 @@ fn draw_shape_layer(
     let center = (out_w as f64 / 2.0, out_h as f64 / 2.0);
     let ratio_x = out_w as f64 / preset.width.max(1) as f64;
     let ratio_y = out_h as f64 / preset.height.max(1) as f64;
-    let (bbox_x0, bbox_y0, bbox_x1, bbox_y1) = shape_bbox(ctx, layer, affine);
+    // Tile adalah efek overdraw: konten shape diulang melewati batas
+    // layer, lalu fourcolorgradient bekerja pada koordinat layerNorm
+    // backing yang diperluas itu. Tanpa ini outro Pak Ko Di tampil
+    // sebagai batang keras selebar shape, sedangkan hasil web gradien
+    // lembut selebar backing. PENDEKATAN: cakupan backing adalah kotak
+    // pembatas layar shape tertransformasi yang diperluas 1,5 kali,
+    // sesuai max-overdraw 0,5 definisi tile dan dikalibrasi dari frame
+    // web outro; geometri backing persisnya belum terbaca dari APK.
+    let tiled_four_color = has_four_color && sample.tile.is_some();
+    let (bbox_x0, bbox_y0, bbox_x1, bbox_y1) = if tiled_four_color {
+        (0, 0, out_w, out_h)
+    } else {
+        shape_bbox(ctx, layer, affine)
+    };
     for y in bbox_y0..bbox_y1 {
         for x in bbox_x0..bbox_x1 {
             let dx = x as f64 + 0.5 - center.0 - affine.tx;
@@ -1487,18 +1624,78 @@ fn draw_shape_layer(
                 src_x = nx * out_w as f64;
                 src_y = ny * out_h as f64;
             }
-            if let Some(wavewarp) = sample.wavewarp {
-                let (ox, oy) = wavewarp.offset(src_x / out_w as f64, src_y / out_h as f64);
-                src_x -= ox * ratio_x;
-                src_y -= oy * ratio_y;
+            for wavewarp in &sample.wavewarp {
+                let (st_x, st_y) = if wavewarp.screen_space {
+                    (x as f64 / out_w as f64, 1.0 - y as f64 / out_h as f64)
+                } else {
+                    let lx = (src_x - center.0) / ratio_x;
+                    let ly = (src_y - center.1) / ratio_y;
+                    (lx / (2.0 * half_w) + 0.5, 0.5 - ly / (2.0 * half_h))
+                };
+                let (ox, oy) = wavewarp.offset(st_x, st_y);
+                src_x += ox * out_w as f64;
+                src_y -= oy * out_h as f64;
             }
             // Koordinat lokal shape dalam piksel preset dari tengahnya.
             let lx = (src_x - center.0) / ratio_x;
             let ly = (src_y - center.1) / ratio_y;
-            if lx.abs() > half_w || ly.abs() > half_h {
+            // Koordinat layerNorm: (0,0) dan (1,1) sudut berlawanan
+            // layer, sumbu v ke atas.
+            let layer_u = lx / (2.0 * half_w) + 0.5;
+            let layer_v = 0.5 - ly / (2.0 * half_h);
+            if tiled_four_color {
+                let bounds_half_w =
+                    affine.a.abs() * half_w * ratio_x + affine.b.abs() * half_h * ratio_y;
+                let bounds_half_h =
+                    affine.c.abs() * half_w * ratio_x + affine.d.abs() * half_h * ratio_y;
+                if (x as f64 + 0.5 - center.0 - affine.tx).abs() > 1.5 * bounds_half_w
+                    || (y as f64 + 0.5 - center.1 - affine.ty).abs() > 1.5 * bounds_half_h
+                {
+                    continue;
+                }
+                // Alpha konten sesudah tile: koordinat layerNorm
+                // dibungkus mirror atau berulang, diskalakan dan
+                // diputar mengelilingi tengah, lalu alpha shape hanya
+                // ada bila titik sampelnya di dalam rect layer.
+                let tile = sample.tile.expect("tiled_four_color berarti ada tile");
+                let fold = |value: f64| {
+                    if tile.mirror {
+                        let folded = (value - 1.0).rem_euclid(2.0);
+                        (folded - 1.0).abs()
+                    } else {
+                        value.rem_euclid(1.0)
+                    }
+                };
+                let mut sample_u = fold(layer_u);
+                let sample_v = fold(layer_v);
+                if tile.phase != 0.0 && (layer_v.rem_euclid(2.0) >= 1.0) {
+                    sample_u = fold(sample_u + tile.phase);
+                }
+                let scale = if tile.scale.abs() < 1e-9 {
+                    1.0
+                } else {
+                    tile.scale
+                };
+                let aspect = half_w / half_h.max(1e-9);
+                let mut local_x = (sample_u - 0.5) / scale * aspect;
+                let mut local_y = (sample_v - 0.5) / scale;
+                if tile.angle_degrees != 0.0 {
+                    let radians = tile.angle_degrees.to_radians();
+                    let (sin, cos) = radians.sin_cos();
+                    let rotated_x = cos * local_x - sin * local_y;
+                    let rotated_y = sin * local_x + cos * local_y;
+                    local_x = rotated_x;
+                    local_y = rotated_y;
+                }
+                let sampled_u = local_x / aspect + 0.5;
+                let sampled_v = local_y + 0.5;
+                if !(0.0..=1.0).contains(&sampled_u) || !(0.0..=1.0).contains(&sampled_v) {
+                    continue;
+                }
+            } else if lx.abs() > half_w || ly.abs() > half_h {
                 continue;
             }
-            if corner > 0.0 {
+            if corner > 0.0 && !tiled_four_color {
                 let qx = lx.abs() - (half_w - corner);
                 let qy = ly.abs() - (half_h - corner);
                 if qx > 0.0 && qy > 0.0 && qx * qx + qy * qy > corner * corner {
@@ -1511,7 +1708,7 @@ fn draw_shape_layer(
                 color = fill.map(|channel| channel * (1.0 - t.clamp(0.0, 1.0)));
             }
             if let Some(four_color) = sample.four_color {
-                color = four_color.apply(color, lx, ly);
+                color = four_color.apply(color, layer_u, layer_v);
             }
             if let Some(lut) = &sample.exposure {
                 color = color.map(|channel| lut[channel.round().clamp(0.0, 255.0) as usize]);
@@ -1960,7 +2157,7 @@ fn element_opacity(ctx: &SceneContext, layer: &Layer, local_time_ms: f64, prefix
 /// shadow teks), syarat jalur backing pada urutan pass asli bila
 /// opacity di bawah 1.
 fn has_effects_or_edge(layer: &Layer) -> bool {
-    !layer.effects.is_empty()
+    layer.effects.iter().any(|effect| !effect.hidden)
         || layer
             .text
             .as_ref()
@@ -2015,35 +2212,43 @@ fn draw_element_content(
 
 /// Apakah elemen membawa efek pass pasca yang bekerja pada hasil
 /// gambar elemen utuh (gaussianblur, circularripple2, wipe2,
-/// pixelate2, transform) dengan kekuatan
+/// pixelate2, transform, lumakey) dengan kekuatan
 /// bukan nol pada waktu ini. Efek seperti itu memaksa lapisan backing
 /// supaya blur dan riak diterapkan ke elemennya sendiri, bukan ke
 /// komposisi di bawah.
 fn has_post_effect(layer: &Layer, local_time_ms: f64) -> bool {
     let progress = layer.progress_at(local_time_ms).unwrap_or(0.0);
-    layer.effects.iter().any(|effect| match effect.id.as_str() {
-        "com.alightcreative.effects.gaussianblur" => {
-            GaussianBlurParams::from_effect(effect, progress).strength > 0.001
-        }
-        "com.alightcreative.effects.circularripple2" => {
-            CircularRippleParams::from_effect(effect, progress).strength != 0.0
-        }
-        // Wipe selalu memask, pixelate dan transform selalu
-        // mengubah hasil elemen selama parameternya bukan netral.
-        "com.alightcreative.effects.wipe2" => true,
-        "com.alightcreative.effects.pixelate2" => {
-            let params = PixelateParams::from_effect(effect, progress);
-            params.size > 0.0 && params.vignette > 0.0
-        }
-        "com.alightcreative.effects.transform" => {
-            let params = TransformEffectParams::from_effect(effect, progress);
-            params.scale != 1.0
-                || params.angle_degrees != 0.0
-                || params.offset != [0.0, 0.0]
-                || params.alpha < 1.0
-        }
-        _ => false,
-    })
+    layer
+        .effects
+        .iter()
+        .filter(|effect| !effect.hidden)
+        .any(|effect| match effect.id.as_str() {
+            "com.alightcreative.effects.gaussianblur" => {
+                GaussianBlurParams::from_effect(effect, progress).strength > 0.001
+            }
+            "com.alightcreative.effects.circularripple2" => {
+                CircularRippleParams::from_effect(effect, progress).strength != 0.0
+            }
+            // Wipe dan lumakey selalu memask, pixelate dan transform
+            // selalu mengubah hasil elemen selama parameternya bukan
+            // netral.
+            "com.alightcreative.effects.wipe2" => true,
+            "com.alightcreative.effects.lumakey"
+            | "com.alightcreative.effects.lumakey2"
+            | "com.alightcreative.effects.lumakey3" => true,
+            "com.alightcreative.effects.pixelate2" => {
+                let params = PixelateParams::from_effect(effect, progress);
+                params.size > 0.0
+            }
+            "com.alightcreative.effects.transform" => {
+                let params = TransformEffectParams::from_effect(effect, progress);
+                params.scale != 1.0
+                    || params.angle_degrees != 0.0
+                    || params.offset != [0.0, 0.0]
+                    || params.alpha < 1.0
+            }
+            _ => false,
+        })
 }
 
 /// Terapkan efek pass pasca elemen ke lapisan backing-nya berurutan
@@ -2056,11 +2261,11 @@ fn apply_post_effects(
     local_time_ms: f64,
 ) {
     let progress = layer.progress_at(local_time_ms).unwrap_or(0.0);
-    for effect in &layer.effects {
+    for effect in layer.effects.iter().filter(|effect| !effect.hidden) {
         match effect.id.as_str() {
             "com.alightcreative.effects.gaussianblur" => {
                 let params = GaussianBlurParams::from_effect(effect, progress);
-                let sigma = params.sigma(ctx.out_w.min(ctx.out_h) as f64);
+                let sigma = params.sigma(ctx.out_w as f64, ctx.out_h as f64);
                 if sigma > 0.05 {
                     blur_surface(backing, sigma);
                 }
@@ -2075,9 +2280,15 @@ fn apply_post_effects(
                 let params = WipeParams::from_effect(effect, progress);
                 wipe_surface(backing, &params, None);
             }
+            "com.alightcreative.effects.lumakey"
+            | "com.alightcreative.effects.lumakey2"
+            | "com.alightcreative.effects.lumakey3" => {
+                let params = LumakeyParams::from_effect(effect, progress);
+                lumakey_surface(backing, &params, None);
+            }
             "com.alightcreative.effects.pixelate2" => {
                 let params = PixelateParams::from_effect(effect, progress);
-                if params.size > 0.0 && params.vignette > 0.0 {
+                if params.size > 0.0 {
                     let ratio_x = ctx.out_w as f64 / ctx.preset.width.max(1) as f64;
                     let ratio_y = ctx.out_h as f64 / ctx.preset.height.max(1) as f64;
                     pixelate_surface(backing, &params, ratio_x, ratio_y, None);
@@ -2194,8 +2405,8 @@ fn box_blur_axis(
 }
 
 /// Riak melingkar pada backing premultiplied: tiap piksel tujuan
-/// menyampel bilinear dari titik yang digeser radial menjauhi pusat
-/// riak, di luar kanvas transparan.
+/// menyampel bilinear dari titik tujuan ditambah geseran radial
+/// definisi resmi, di luar kanvas transparan.
 fn ripple_surface(surface: &mut Surface, params: &CircularRippleParams) {
     let (width, height) = (surface.img.width(), surface.img.height());
     let source = surface_to_premult(surface);
@@ -2204,8 +2415,8 @@ fn ripple_surface(surface: &mut Surface, params: &CircularRippleParams) {
         for x in 0..width {
             let (dx, dy) =
                 params.displacement(x as f64 + 0.5, y as f64 + 0.5, width as f64, height as f64);
-            let sx = x as f64 - dx;
-            let sy = y as f64 - dy;
+            let sx = x as f64 + dx;
+            let sy = y as f64 + dy;
             target[(y * width + x) as usize] =
                 sample_premult_bilinear(&source, width, height, sx, sy);
         }
@@ -2275,11 +2486,57 @@ fn wipe_surface(surface: &mut Surface, params: &WipeParams, region: Option<(u32,
     }
 }
 
-/// Terapkan pixelate2 ke permukaan premultiplied: tiap piksel
-/// menyampel titik tengah selnya, dicampur ke piksel asal sebesar
-/// vignette, dengan saturation menggeser kejenuhan hasil dan
-/// threshold menjaga piksel asal yang lebih gelap dari ambang.
-/// Wilayah dibatasi `region` bila diberikan.
+/// Terapkan lumakey ke permukaan premultiplied: alpha tiap piksel
+/// dikalikan faktor luminansinya, warna premultiplied ikut diskalakan
+/// supaya komposit di atas latar menghasilkan matte luminansi.
+/// Luminansi dihitung dari warna asal sebelum premultiply bila alpha
+/// piksel diketahui. Wilayah dibatasi `region` bila diberikan.
+fn lumakey_surface(
+    surface: &mut Surface,
+    params: &LumakeyParams,
+    region: Option<(u32, u32, u32, u32)>,
+) {
+    let (width, height) = (surface.img.width(), surface.img.height());
+    let (x0, y0, x1, y1) = region.unwrap_or((0, 0, width, height));
+    for y in y0..y1.min(height) {
+        for x in x0..x1.min(width) {
+            let index = (y * width + x) as usize;
+            let alpha = surface
+                .alpha
+                .as_ref()
+                .map(|map| map[index] as f64)
+                .unwrap_or(1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let pixel = surface.img.get_pixel(x, y);
+            let color = [
+                pixel[0] as f64 / alpha,
+                pixel[1] as f64 / alpha,
+                pixel[2] as f64 / alpha,
+            ];
+            let keep = params.alpha_factor(color);
+            if keep >= 1.0 {
+                continue;
+            }
+            let pixel = surface.img.get_pixel_mut(x, y);
+            for channel in &mut pixel.0 {
+                *channel = (*channel as f64 * keep).round() as u8;
+            }
+            if let Some(alpha_map) = &mut surface.alpha {
+                alpha_map[index] = (alpha_map[index] as f64 * keep) as f32;
+            }
+        }
+    }
+}
+
+/// Terapkan pixelate2 ke permukaan premultiplied mengikuti
+/// definisi resmi: tiap piksel menyampel titik kisi selnya,
+/// threshold memotong alpha hasil sampel, saturation menskalakan
+/// warna dan alpha, lalu vignette mencampur hasil ke arah warna
+/// dan alpha pangkat tiga sebesar vignette kali jarak dari sudut
+/// sel, hanya bila size di atas 1,5. Wilayah dibatasi `region`
+/// bila diberikan.
 fn pixelate_surface(
     surface: &mut Surface,
     params: &PixelateParams,
@@ -2294,19 +2551,7 @@ fn pixelate_surface(
     for y in y0..y1.min(height) {
         for x in x0..x1.min(width) {
             let index = (y * width + x) as usize;
-            let original = source[index];
-            // Threshold pendekatan: piksel lebih gelap dari ambang
-            // luminans ternormalisasi dibiarkan apa adanya.
-            if params.threshold > 0.0 {
-                let alpha = (original[3] / 255.0).max(1e-6);
-                let luma = (0.2126 * original[0] + 0.7152 * original[1] + 0.0722 * original[2])
-                    / alpha
-                    / 255.0;
-                if (luma as f64) < params.threshold {
-                    continue;
-                }
-            }
-            let (sx, sy) = params.cell_center(
+            let ((sx, sy), dist) = params.sample_point(
                 x as f64 + 0.5,
                 y as f64 + 0.5,
                 width as f64,
@@ -2315,30 +2560,41 @@ fn pixelate_surface(
                 ratio_y,
             );
             let mut sampled = sample_premult_bilinear(&source, width, height, sx - 0.5, sy - 0.5);
-            if params.saturation != 0.0 && sampled[3] > 0.0 {
-                let alpha = sampled[3] / 255.0;
-                let rgb = [sampled[0] / alpha, sampled[1] / alpha, sampled[2] / alpha];
-                let gray = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
-                let factor = (1.0 + params.saturation) as f32;
-                for c in 0..3 {
-                    sampled[c] = (gray + (rgb[c] - gray) * factor).clamp(0.0, 255.0) * alpha;
+            // Kerja di ruang ternormalisasi 0..1 seperti definisi.
+            for channel in &mut sampled {
+                *channel /= 255.0;
+            }
+            if sampled[3] < params.threshold as f32 {
+                sampled = [0.0; 4];
+            } else if sampled[3] > 0.0 && params.saturation > 0.0 {
+                let factor = sampled[3].max(params.saturation as f32) / sampled[3];
+                for channel in &mut sampled {
+                    *channel *= factor;
                 }
             }
-            let mix = params.vignette as f32;
+            if params.size > 1.5 && params.vignette > 0.0 {
+                let mix = (params.vignette * dist) as f32;
+                for c in 0..3 {
+                    let cubed = (sampled[c] * sampled[c] * sampled[c]).min(0.9);
+                    sampled[c] = sampled[c] * (1.0 - mix) + cubed * mix;
+                }
+                let cubed_alpha = sampled[3] * sampled[3] * sampled[3];
+                sampled[3] = sampled[3] * (1.0 - mix) + cubed_alpha * mix;
+            }
             for c in 0..4 {
-                target[index][c] = original[c] * (1.0 - mix) + sampled[c] * mix;
+                target[index][c] = sampled[c] * 255.0;
             }
         }
     }
     premult_to_surface(surface, &target);
 }
 
-/// Terapkan efek transform ke permukaan premultiplied: tiap piksel
-/// tujuan menyampel titik sumber hasil scale, angle, dan offset
-/// mengelilingi tengah kanvas, dicampur ke piksel asal sebesar
-/// 1-alpha. maskToLayer memotong alpha hasil ke alpha asal, fill
-/// mengisi wilayah di luar sumber dengan warna tepi terdekat sebesar
-/// fill. Wilayah dibatasi `region` bila diberikan.
+/// Terapkan efek transform ke permukaan premultiplied mengikuti
+/// definisi resmi: tiap piksel tujuan menyampel titik sumber hasil
+/// scale, angle, dan offset mengelilingi tengah, hasil dikali
+/// alpha, maskToLayer mengalikan hasil dengan alpha asal, dan
+/// fill mengompositkan warna asal kali fill di bawah hasil.
+/// Wilayah dibatasi `region` bila diberikan.
 fn transform_surface(
     surface: &mut Surface,
     params: &TransformEffectParams,
@@ -2373,28 +2629,24 @@ fn transform_surface(
             } else {
                 sample_premult_bilinear(&source, width, height, sx - 0.5, sy - 0.5)
             };
-            if sampled[3] <= 0.0 && params.fill > 0.0 {
-                // Fill pendekatan: warna tepi terdekat sebesar fill.
-                let px = (sx - 0.5).clamp(0.0, (width - 1) as f64) as u32;
-                let py = (sy - 0.5).clamp(0.0, (height - 1) as f64) as u32;
-                let edge = source[(py * width + px) as usize];
-                for c in 0..4 {
-                    sampled[c] = edge[c] * params.fill as f32;
+            for channel in &mut sampled {
+                *channel *= params.alpha as f32;
+            }
+            if params.mask_to_layer {
+                let keep = original[3] / 255.0;
+                for channel in &mut sampled {
+                    *channel *= keep;
                 }
             }
-            if params.mask_to_layer && original[3] < sampled[3] {
-                let keep = if sampled[3] > 0.0 {
-                    original[3] / sampled[3]
-                } else {
-                    0.0
-                };
+            if params.fill > 0.0001 || params.mask_to_layer {
+                // Komposit warna asal kali fill di bawah hasil:
+                // out = asal*fill*(1-alpha hasil) + hasil.
+                let under = 1.0 - (sampled[3] / 255.0).clamp(0.0, 1.0);
                 for c in 0..4 {
-                    sampled[c] *= keep;
+                    target[index][c] = original[c] * params.fill as f32 * under + sampled[c];
                 }
-            }
-            let mix = params.alpha as f32;
-            for c in 0..4 {
-                target[index][c] = original[c] * (1.0 - mix) + sampled[c] * mix;
+            } else {
+                target[index] = sampled;
             }
         }
     }
@@ -3152,6 +3404,146 @@ mod tests {
     }
 
     #[test]
+    fn media_size_is_half_extent_and_locally_applied_is_ignored() {
+        // Geometri preset Pak Ko Di: kanvas 720x1280, shape media size
+        // 540x960 (setengah bentang), skala transformasi 2/3. Konten
+        // tepat menutupi penuh kanvas, jadi tepi tidak hitam dan tile
+        // mirror tidak menggambar kaleidoskop. Tanpa properti size,
+        // skala 2/3 yang sama menyisakan tepi hitam.
+        let positions: std::collections::HashMap<String, usize> =
+            [("amproj:a.webp".to_string(), 0)].into_iter().collect();
+        let bases = vec![image::RgbImage::from_pixel(20, 20, image::Rgb([200, 0, 0]))];
+        let make = |size_xml: &str, locally: &str| {
+            parse_preset_xml(&format!(
+                r#"<scene title="Uji" width="720" height="1280" totalTime="2000" fps="30">
+                     <shape id="1" startTime="0" endTime="2000" fillType="media" fillImage="amproj:a.webp">
+                       <transform><scale value="0.666667,0.666667" /></transform>
+                       <effect id="com.alightcreative.effects.tile" locallyApplied="{locally}">
+                         <property name="scale" type="float" value="1" />
+                         <property name="mirror" type="bool" value="true" />
+                       </effect>
+                       {size_xml}
+                     </shape>
+                   </scene>"#
+            ))
+            .expect("preset valid")
+        };
+        let size_xml = r#"<property name="size" type="vec2" value="540,960" />"#;
+        let sized = timing_frame(
+            &make(size_xml, "false"),
+            &positions,
+            &bases,
+            0.0,
+            1000.0 / 30.0,
+            18,
+            32,
+        );
+        assert_eq!(sized.get_pixel(0, 0).0, [200, 0, 0], "tepi terisi konten");
+        assert_eq!(sized.get_pixel(17, 31).0, [200, 0, 0]);
+        let no_size = timing_frame(
+            &make("", "false"),
+            &positions,
+            &bases,
+            0.0,
+            1000.0 / 30.0,
+            18,
+            32,
+        );
+        assert_eq!(no_size.get_pixel(0, 0).0, [200, 0, 0], "tile mengisi tepi");
+        // Tanpa tile, size menentukan cakupan: bersize penuh, tanpa
+        // size tepi hitam pada skala 2/3.
+        let make_plain = |size_xml: &str| {
+            parse_preset_xml(&format!(
+                r#"<scene title="Uji" width="720" height="1280" totalTime="2000" fps="30">
+                     <shape id="1" startTime="0" endTime="2000" fillType="media" fillImage="amproj:a.webp">
+                       <transform><scale value="0.666667,0.666667" /></transform>
+                       {size_xml}
+                     </shape>
+                   </scene>"#
+            ))
+            .expect("preset valid")
+        };
+        let plain_sized = timing_frame(
+            &make_plain(size_xml),
+            &positions,
+            &bases,
+            0.0,
+            1000.0 / 30.0,
+            18,
+            32,
+        );
+        assert_eq!(plain_sized.get_pixel(0, 0).0, [200, 0, 0]);
+        let plain_no_size = timing_frame(
+            &make_plain(""),
+            &positions,
+            &bases,
+            0.0,
+            1000.0 / 30.0,
+            18,
+            32,
+        );
+        assert_eq!(plain_no_size.get_pixel(0, 0).0, [0, 0, 0]);
+        // locallyApplied warisan format: true dan false menghasilkan
+        // frame identik, sama seperti jalur render aplikasi versi 5
+        // yang tidak membacanya (bedah APK tahap 3).
+        let local_true = timing_frame(
+            &make(size_xml, "true"),
+            &positions,
+            &bases,
+            0.0,
+            1000.0 / 30.0,
+            18,
+            32,
+        );
+        assert_eq!(sized.as_raw(), local_true.as_raw());
+    }
+
+    #[test]
+    fn hidden_effect_is_skipped() {
+        // Fade hidden pada layer pembuka Pak Ko Di tidak boleh
+        // menggelapkan awal layer: jalur render aplikasi hanya
+        // menjalankan efek tidak hidden (bedah APK tahap 2).
+        let positions: std::collections::HashMap<String, usize> =
+            [("amproj:a.webp".to_string(), 0)].into_iter().collect();
+        let bases = vec![image::RgbImage::from_pixel(20, 20, image::Rgb([200, 0, 0]))];
+        let make = |hidden: &str| {
+            parse_preset_xml(&format!(
+                r#"<scene title="Uji" width="100" height="100" totalTime="2000" fps="30">
+                     <shape id="1" startTime="0" endTime="2000" fillType="media" fillImage="amproj:a.webp">
+                       <effect id="com.alightcreative.effects.fade" hidden="{hidden}" locallyApplied="false">
+                         <property name="inTime" type="float" value="0.5" />
+                         <property name="outTime" type="float" value="0" />
+                       </effect>
+                     </shape>
+                   </scene>"#
+            ))
+            .expect("preset valid")
+        };
+        // Pada 100 ms fade terlihat memberi alpha 0,2, fade hidden
+        // memberi warna penuh.
+        let visible = timing_frame(
+            &make("false"),
+            &positions,
+            &bases,
+            100.0,
+            1000.0 / 30.0,
+            10,
+            10,
+        );
+        assert_eq!(visible.get_pixel(5, 5).0, [40, 0, 0]);
+        let hidden = timing_frame(
+            &make("true"),
+            &positions,
+            &bases,
+            100.0,
+            1000.0 / 30.0,
+            10,
+            10,
+        );
+        assert_eq!(hidden.get_pixel(5, 5).0, [200, 0, 0]);
+    }
+
+    #[test]
     fn timing_frame_motion_blur_averages_subframes() {
         // Layer bergerak cepat melintasi kanvas dengan motionblur4:
         // piksel tengah frame harus campuran, bukan warna penuh atau
@@ -3314,7 +3706,7 @@ mod tests {
             composite_pixel(&mut surface, 20, y, [255.0, 255.0, 255.0], 1.0);
         }
         let params = CircularRippleParams {
-            center: [0.5, 0.5],
+            center: [0.0, 0.0],
             frequency: 8.5,
             radius: 0.8,
             strength: 0.025,
@@ -3324,6 +3716,37 @@ mod tests {
         ripple_surface(&mut surface, &params);
         let moved = (0..40).any(|y| (0..40).any(|x| x != 20 && surface.img.get_pixel(x, y)[0] > 0));
         assert!(moved, "riak menggeser garis dari kolom asalnya");
+    }
+
+    #[test]
+    fn lumakey_surface_keys_dark_pixels() {
+        // Backing separuh gelap separuh terang, lumakey lowThreshold
+        // 0,5 feather 0: sisi gelap alpha dan warnanya habis, sisi
+        // terang utuh.
+        let mut surface = Surface::transparent(20, 10);
+        for y in 0..10 {
+            for x in 0..20 {
+                let v = if x < 10 { 40.0 } else { 220.0 };
+                composite_pixel(&mut surface, x, y, [v, v, v], 1.0);
+            }
+        }
+        lumakey_surface(
+            &mut surface,
+            &LumakeyParams {
+                version: 3,
+                low_threshold: 0.5,
+                high_threshold: 1.0,
+                feather: 0.0,
+                invert: false,
+                weighted: true,
+            },
+            None,
+        );
+        assert_eq!(surface.img.get_pixel(5, 5)[0], 0);
+        assert_eq!(surface.img.get_pixel(15, 5)[0], 220);
+        let alpha = surface.alpha.as_ref().expect("alpha backing");
+        assert_eq!(alpha[5 * 20 + 5], 0.0);
+        assert_eq!(alpha[5 * 20 + 15], 1.0);
     }
 
     #[test]
@@ -3351,8 +3774,8 @@ mod tests {
         let alpha = surface.alpha.as_ref().expect("alpha backing");
         assert_eq!(alpha[10 * 20 + 10], 0.0);
 
-        // Pixelate size 10 rasio 1: gradien horizontal jadi tangga,
-        // piksel dalam satu sel berwarna sama.
+        // Pixelate size 10 rasio 1 vignette 0: gradien horizontal
+        // jadi tangga, piksel dalam satu sel berwarna sama.
         let mut surface = Surface::opaque(40, 10);
         for y in 0..10 {
             for x in 0..40 {
@@ -3367,7 +3790,7 @@ mod tests {
                 stretch: [1.0, 1.0],
                 offset: [0.0, 0.0],
                 angle_degrees: 0.0,
-                vignette: 1.0,
+                vignette: 0.0,
                 screen_space: false,
                 threshold: 0.0,
                 saturation: 0.0,
@@ -3380,6 +3803,35 @@ mod tests {
             surface.img.get_pixel(21, 5)[0],
             surface.img.get_pixel(24, 5)[0],
             "satu sel satu warna"
+        );
+        // Vignette 1 menggelapkan hasil ke arah warna pangkat tiga,
+        // bukan mencampur ke piksel asal.
+        let mut darkened = Surface::opaque(40, 10);
+        for y in 0..10 {
+            for x in 0..40 {
+                *darkened.img.get_pixel_mut(x, y) = image::Rgb([200, 200, 200]);
+            }
+        }
+        pixelate_surface(
+            &mut darkened,
+            &PixelateParams {
+                size: 10.0,
+                stretch: [1.0, 1.0],
+                offset: [0.0, 0.0],
+                angle_degrees: 0.0,
+                vignette: 1.0,
+                screen_space: false,
+                threshold: 0.0,
+                saturation: 0.0,
+            },
+            1.0,
+            1.0,
+            None,
+        );
+        assert!(
+            darkened.img.get_pixel(20, 5)[0] < 160,
+            "vignette menggelapkan: {}",
+            darkened.img.get_pixel(20, 5)[0]
         );
         assert_ne!(
             surface.img.get_pixel(21, 5)[0],
@@ -3444,8 +3896,8 @@ mod tests {
         assert!(edge > 0 && edge < 200, "tepi motionblur3 campuran: {edge}");
 
         // Shape warna tanpa fillColor ber-efek fourcolorgradient
-        // hitam-putih seperti ekor Pak Ko Di: tengahnya terang, bukan
-        // hitam total.
+        // hitam-putih seperti ekor Pak Ko Di: sudut warna putih terang,
+        // tengahnya gelap karena bobot smoothstep definisi resmi.
         let preset = parse_preset_xml(
             r##"<scene title="Uji" width="100" height="100" totalTime="1000" fps="30">
                  <shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
@@ -3466,10 +3918,98 @@ mod tests {
         .expect("preset valid");
         let frame = timing_frame(&preset, &positions, &bases, 500.0, 1000.0 / 30.0, 20, 20);
         assert!(
-            frame.get_pixel(10, 10)[0] > 200,
-            "tengah fourcolorgradient terang: {}",
+            frame.get_pixel(0, 19)[0] > 200,
+            "sudut putih fourcolorgradient terang: {}",
+            frame.get_pixel(0, 19)[0]
+        );
+        assert!(
+            frame.get_pixel(10, 10)[0] < 80,
+            "tengah fourcolorgradient gelap: {}",
             frame.get_pixel(10, 10)[0]
         );
+
+        // Shape sempit ber-tile sebelum fourcolorgradient, seperti
+        // outro Pak Ko Di: gradien mengisi backing melewati batang
+        // shape, bukan berhenti di tepi shape.
+        let preset = parse_preset_xml(
+            r##"<scene title="Uji" width="100" height="100" totalTime="1000" fps="30">
+                 <shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
+                   <transform><location value="50,50,0" /></transform>
+                   <effect id="com.alightcreative.effects.tile" locallyApplied="false">
+                     <property name="scale" type="float" value="1" />
+                     <property name="phase" type="float" value="0" />
+                     <property name="mirror" type="bool" value="true" />
+                     <property name="angle" type="float" value="0" />
+                   </effect>
+                   <effect id="com.alightcreative.fourcolorgradient" locallyApplied="false">
+                     <property name="color1" type="color" value="#ffffffff" />
+                     <property name="color2" type="color" value="#ffffffff" />
+                     <property name="color3" type="color" value="#ffffffff" />
+                     <property name="color4" type="color" value="#ffffffff" />
+                     <property name="blend" type="float" value="1" />
+                     <property name="alpha" type="float" value="1" />
+                     <property name="blendMode" type="int" value="0" />
+                   </effect>
+                   <property name="size" type="vec2" value="5,50" />
+                 </shape>
+               </scene>"##,
+        )
+        .expect("preset valid");
+        let frame = timing_frame(&preset, &positions, &bases, 500.0, 1000.0 / 30.0, 20, 20);
+        assert!(
+            frame.get_pixel(8, 10)[0] > 0,
+            "tile fourcolorgradient mengisi luar shape: {}",
+            frame.get_pixel(8, 10)[0]
+        );
+    }
+
+    #[test]
+    fn adjustment_lift_copies_background_and_opacity_fades_it() {
+        // Shape penyesuaian hijau ber-efek lift fill 0 di atas media
+        // merah: lift menyalin latar, jadi hasilnya merah bukan
+        // hijau dan bukan merah terangkat. Opacity shape 0 membuat
+        // penyesuaian tidak berpengaruh sama sekali.
+        let positions: std::collections::HashMap<String, usize> =
+            [("amproj:a.webp".to_string(), 0)].into_iter().collect();
+        let bases = vec![image::RgbImage::from_pixel(20, 20, image::Rgb([200, 0, 0]))];
+        let make_preset = |opacity: &str| {
+            parse_preset_xml(&format!(
+                r##"<scene title="Uji" width="100" height="100" totalTime="1000" fps="30">
+                     <shape id="1" startTime="0" endTime="1000" fillType="media" fillImage="amproj:a.webp">
+                       <transform><location value="50,50,0" /><scale value="1,1" /></transform>
+                       <property name="size" type="vec2" value="50,50" />
+                     </shape>
+                     <shape id="2" startTime="0" endTime="1000" fillType="color" s=".rect">
+                       <transform>
+                         <location value="50,50,0" /><scale value="1,1" />
+                         <opacity value="{opacity}" />
+                       </transform>
+                       <fillColor value="#ff00ff00" />
+                       <effect id="com.alightcreative.effects.lift" locallyApplied="false">
+                         <property name="fill" type="float" value="0" />
+                       </effect>
+                       <effect id="com.alightcreative.effects.transform" locallyApplied="false">
+                         <property name="scale" type="float" value="2" />
+                         <property name="alpha" type="float" value="1" />
+                         <property name="fill" type="float" value="0" />
+                         <property name="sample" type="int" value="1" />
+                       </effect>
+                       <property name="size" type="vec2" value="50,50" />
+                     </shape>
+                   </scene>"##
+            ))
+            .expect("preset valid")
+        };
+        for opacity in ["0", "0.5", "1"] {
+            let preset = make_preset(opacity);
+            let frame = timing_frame(&preset, &positions, &bases, 500.0, 1000.0 / 30.0, 20, 20);
+            let pixel = frame.get_pixel(10, 10);
+            assert_eq!(
+                pixel.0,
+                [200, 0, 0],
+                "opacity {opacity}: lift menyalin latar merah"
+            );
+        }
     }
 
     #[test]

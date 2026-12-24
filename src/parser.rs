@@ -388,6 +388,7 @@ fn effect_from_element(element: &Element) -> Option<Effect> {
     Some(Effect {
         id: element.attr("id")?.to_string(),
         locally_applied: element.attr("locallyApplied") == Some("true"),
+        hidden: element.attr("hidden") == Some("true"),
         properties: element
             .children
             .iter()
@@ -680,8 +681,8 @@ mod tests {
               <shape id="1" startTime="0" endTime="1000" fillType="color">
                 <transform>
                   <opacity>
-                    <kf t="0" v="0" e="cubicBezier 0.42 0 0.58 1" />
-                    <kf t="1" v="1" />
+                    <kf t="0" v="0" />
+                    <kf t="1" v="1" e="cubicBezier 0.42 0 0.58 1" />
                   </opacity>
                 </transform>
               </shape>
@@ -709,8 +710,8 @@ mod tests {
                 </effect>
                 <effect id="com.alightcreative.effects.exposure" locallyApplied="false">
                   <property name="exposure" type="float">
-                    <kf t="0" v="0.2" e="cubicBezier 0.42 0 0.58 1" />
-                    <kf t="1" v="0" />
+                    <kf t="0" v="0.2" />
+                    <kf t="1" v="0" e="cubicBezier 0.42 0 0.58 1" />
                   </property>
                   <property name="gamma" type="float" value="1" />
                 </effect>

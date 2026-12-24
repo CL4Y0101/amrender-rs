@@ -412,6 +412,354 @@ aplikasi, bukan konsep resmi terpisah.
    dari fallback.
 6. API script ACScript, tetap belum dibedah.
 
+## Tahap 3: locallyApplied dan geometri media (24 Desember 2026)
+
+Pertanyaan awalnya: perbandingan render preset Pak Ko Di melawan hasil
+layanan web menunjukkan selisih terbesar detik 0 sampai 6 (MAE 50
+sampai 60), dan dugaan awalnya atribut locallyApplied=false pada tile
+dan efek lain belum dihormati renderer kita. Bukti di bawah membantah
+dugaan itu dan menunjuk sebab lain.
+
+### locallyApplied adalah atribut warisan (observasi)
+
+- Model efek saat ini, KeyableVisualEffectRef, memang menyimpan medan
+  locallyApplied di samping renderGroup dan disabledRenderGroups.
+  Serializer XML menulis atribut locallyApplied dari medan itu, dan
+  parser XML membacanya kembali dengan bawaan false bila atribut tidak
+  ada. Jadi atributnya dipertahankan round-trip.
+- Pemindaian seluruh DEX untuk pemanggilan getter-nya dan akses medan
+  langsungnya menunjukkan tidak ada pembaca lain: satu-satunya pemakai
+  getter adalah serializer dan referensi properti sintetis untuk data
+  class, akses medan langsung hanya di konstruktor, copy, component,
+  getter, dan toString kelas itu sendiri. Jalur render elemen
+  (renderWithEffectsInternal) menyaring efek dari shaderGroups definisi
+  efek dan disabledRenderGroups, tanpa membaca locallyApplied.
+- Kesimpulan: pada aplikasi versi 5.0.273.1028425 locallyApplied
+  tidak memengaruhi render. Ini konsisten dengan inventaris preset
+  nyata: hampir semua efek bernilai false, termasuk tile, oscillate3,
+  dan exposure pada layer media Lugu v3 dan Pak Ko Di, sedangkan yang
+  true hanya segelintir (fade di Lugu v3; lumakey3, satu tile, flip3,
+  dan sebagian motionblur3 di Pak Ko Di) tanpa pola perilaku yang
+  berbeda di hasil web. Renderer kita mengabaikannya sama seperti
+  aplikasi, dan itu sekarang keputusan terverifikasi, bukan kelalaian.
+- Definisi resmi tile: kategori distort, inputImg srcType content,
+  overdraw true dengan max-overdraw 0,5. Jadi tile mengulang konten
+  elemennya sendiri melewati batas elemen, bukan membaca komposisi di
+  bawah. Efek berparameter comp adalah jalur adjustment yang sudah
+  dicatat di tahap 2, bukan locallyApplied.
+
+### Sebab selisih tile: geometri size media (observasi)
+
+- Shape media Pak Ko Di berukuran size 540x960 pada kanvas 720x1280
+  dengan skala transformasi 2/3. Size adalah setengah bentang shape
+  dari tengahnya, jadi bentang penuhnya 1080x1920 dan skala efektif
+  konten 2/3 kali 1080/720 sama dengan 1: foto tepat menutupi kanvas,
+  sesuai hasil web foto tunggal.
+- Renderer kita sebelumnya mengabaikan size pada layer media dan
+  memperlakukan gambar slot menutupi penuh kanvas pada scale 1,
+  sehingga skala 2/3 menyusutkan foto ke dua pertiga kanvas lalu tile
+  mirror mengisi sisanya sebagai kaleidoskop. Di Lugu v3 size 540x960
+  pada kanvas 1080x1920 memberi faktor tepat 1, jadi bug ini tidak
+  terlihat di preset itu.
+- Perbaikan: skala efektif konten media adalah skala transformasi
+  kali (2 * size / dimensi preset) per sumbu, diterapkan pada kolom
+  matriks affine supaya rotasi tetap mengelilingi tengah layer.
+  Layer media tanpa properti size memakai faktor 1 seperti sebelumnya.
+
+### Pengukuran sesudah perbaikan
+
+Render Pak Ko Di 406x720 30 FPS diulang (v4, 34,4 detik) dan MAE
+rata-rata selisih absolut per kanal melawan hasil web diukur ulang
+pada detik kunci yang sama. Detik 3 turun 59,8 ke 7,6, detik 4,5
+turun 54,7 ke 13,4, detik 5 turun 56,1 ke 8,2. Detik 1 tetap 51,3,
+wilayah lumakey3 yang belum ditafsirkan (lowThreshold beranimasi 1 ke
+0 pada awal layer) plus interpolasi skala. Detik 6,3 dan 8,3 tetap
+sekitar 39, wilayah pixelate2 dan transform yang skalanya masih
+pendekatan. Detik 11, 12,1, 13, dan 14,5 tidak berubah karena layer
+media di sana ber-size 360x640 pada kanvas 720x1280, faktor geometri
+tepat 1. Ekor fourcolorgradient detik 14,5 tetap meleset, hasil web
+praktis hitam.
+
+Render ulang Lugu v3 tidak regresi: faktor geometri semua layer
+medianya 1 atau 0,9995, frame slot 2 dan 3 serta ekor gradien sama
+secara visual dengan render blending sebelumnya (MAE sekitar 2,2 pada
+detik 11 sampai 17, tanpa piksel berbeda di atas 30). Selisih besar
+detik 0 sampai 10 terhadap render contoh lama karena slot 1 kali ini
+aset bawaan preset, bukan gradasi sintetis contoh lama.
+
+## Tahap 4: arah pelekatan easing keyframe (24 Desember 2026)
+
+Pertanyaan: easing yang tertulis pada elemen keyframe XML mengatur segmen
+sebelum keyframe itu atau sesudahnya. Implementasi amrender-rs sebelumnya
+mengasumsikan easing keyframe awal segmen, dicatat belum terverifikasi.
+
+Observasi dari dekompilasi terarah kelas keyframe dan interpolasi properti:
+
+- Model keyframe menyimpan nilai, waktu, easing, dan smoothing; easing
+  tidak pernah null, bawaannya linear. Atribut `e` yang tidak tertulis di
+  XML berarti linear.
+- Fungsi nilai properti pada suatu waktu mencari keyframe terdekat sebelum
+  atau tepat pada waktu itu dan keyframe terdekat sesudah atau tepat pada
+  waktu itu. Bila keduanya ada dan berbeda, progres segmen dihitung linear
+  dari kedua waktu keyframe, lalu dibengkokkan oleh easing keyframe
+  sesudah segmen, dan hasilnya dipakai menginterpolasi nilai keyframe
+  sebelum ke nilai keyframe sesudah.
+- Di luar keyframe terluar nilai ditahan: sebelum keyframe pertama nilai
+  keyframe pertama, sesudah keyframe terakhir nilai keyframe terakhir.
+
+Jadi easing melekat pada keyframe akhir segmen, mengatur segmen yang
+menuju keyframe itu, bukan segmen sesudahnya. Asumsi lama kita terbalik.
+
+Bukti pengukuran preset Pak Ko Di: layer pembuka scale berkeyframe
+1,101736 pada t 0,000836 tanpa easing menuju 0,666667 pada t 0,321799
+dengan easing cubicBezier 0,42 0 0 1, layer 0 sampai 5982 ms, jadi segmen
+berakhir sekitar 1,925 detik. Dengan arah lama segmen itu linear; dengan
+arah terbukti bobotnya mengikuti kurva tersebut. Sesudah perbaikan, MAE
+render kita lawan hasil web turun di semua detik kunci: detik 0,2 dari
+13,5 ke 2,5, detik 0,5 dari 43,8 ke 20,6, detik 1 dari 54,2 ke 7,1,
+detik 1,5 dari 42,8 ke 6,5, detik 3 dari 7,4 ke 7,4, detik 5 dari 8,2
+ke 7,5, detik 11 dari 27,6 ke 6,8, dan detik 14,5 dari 41,9 ke 8,3.
+Dua wilayah terakhir ikut membaik karena segmen keyframe di sana juga
+selama ini memakai easing keyframe yang salah.
+
+## Tahap 5: sisa selisih detik 0,5 Pak Ko Di (24 Desember 2026)
+
+Sesudah tahap 4, sisa selisih terbesar lawan hasil web adalah detik 0,5
+sebesar 20,6, wilayah lumakey3 dan motionblur2 layer pembuka. Layer itu
+juga membawa tile, swing2, dua oscillate3, dan fade ber-atribut
+hidden=true. Tiga tersangka terbukti:
+
+- Rumus feather lumakey per versi, dibaca dari berkas definisi efek di
+  assets APK sebagai deskripsi perilaku, shader tidak disalin.
+  lumakey3: luminansi adalah dot warna dengan bobot Rec.709 bila
+  weighted atau bobot seragam sepertiga bila tidak; transisi bawah
+  smoothstep selebar feather yang ujung atasnya
+  lowThreshold*(1+feather)-0,001, transisi atas cerminannya dengan ujung
+  bawah highThreshold*(1+feather)-feather+0,001. Jadi pita transisi
+  bergeser naik sebesar lowThreshold*feather dari tafsiran lama
+  [low-feather, low] berbobot Rec.601. Pada detik 0,5 lowThreshold
+  sekitar 0,688 dan feather 0,05, pergeserannya sekitar 0,034, cocok
+  dengan offset ambang hasil pemindaian frame web. lumakey2 memakai
+  panjang vektor warna berbobot dan transisi berpusat di ambang;
+  lumakey versi pertama smoothstep berpusat di threshold atas panjang
+  vektor warna mentah.
+- Efek hidden tidak pernah di-parse renderer: fade tersembunyi layer
+  pembuka ikut diterapkan dan menggelapkan awal reveal. Tahap 2 sudah
+  mencatat jalur render aplikasi hanya menjalankan efek tidak hidden.
+  Atribut hidden sekarang dibaca parser dan efeknya dilewati di semua
+  jalur render.
+- Batas cubicBezier aplikasi tidak dipakai mesin web. Dekompilasi ulang
+  kelas easing membuktikan aplikasi membatasi p1x maks 0,95 dan p2x min
+  0,05 saat menyelesaikan kurva. Tetapi skala layer pembuka
+  cubicBezier 0,42 0 0 1 pada hasil web sekitar 2 persen lebih kecil
+  pada detik 0,5 sampai 0,6 dan menyatu di detik 1, persis selisih
+  kurva tanpa batas p2x. Renderer melepas batas itu mengikuti
+  referensi terukur; ini penyimpangan sadar dari aplikasi, bukan
+  temuan bahwa aplikasi tidak membatasinya.
+
+Motion blur bukan tersangka utama: mengaburkan frame referensi sebelum
+lumakey dalam simulasi hanya menurunkan MAE di bawah 1 poin, dan geser
+frame maupun geser posisi tidak menjelaskan selisihnya.
+
+Sesudah ketiga perbaikan, render v7 pengaturan contoh yang sama
+(406x720, 30 FPS) memberi MAE lawan hasil web, v6 ke v7, diukur pada
+indeks frame round(detik*30): detik 0,2 turun 2,5 ke 1,8, detik 0,5
+turun 20,6 ke 8,2, detik 1 naik tipis 7,1 ke 7,5, detik 1,5 naik 6,5
+ke 7,3, detik 3 naik 7,4 ke 7,5, detik 5 naik 7,4 ke 7,5, detik 6,3
+tetap sekitar 40,6, detik 8,3 tetap 46,6, detik 11 naik 6,8 ke 7,0,
+detik 12,1 tetap 44,1, detik 13 tetap 17,1, detik 14,5 turun 8,3 ke
+7,9. Kenaikan tipis di segmen lain adalah harga melepas batas
+cubicBezier di segmen yang kurvanya memang berbatas di aplikasi.
+Sisa selisih terbesar sekarang wilayah pixelate2 dan transform detik
+6,3 sampai 12,1.
+
+## Tahap 6: wilayah pixelate2 dan transform Pak Ko Di (24 Desember 2026)
+
+Sesudah tahap 5, sisa selisih terbesar lawan hasil web adalah wilayah
+pixelate2 dan transform: detik 6,3 sebesar 40,6, detik 8,3 sebesar
+46,6, detik 12,1 sebesar 44,1, detik 13 sebesar 17,1. Tiga shape
+penyesuaian di wilayah itu ber-efek tile, lift fill 0, transform scale
+berkeyframe 1 ke 1,7, lalu pixelate2 size 25 vignette 1, dengan
+opacity shape memudar 1 ke 0. Bersamaan aktif shape lift dan wavewarp2
+dan layer media ber-gaussianblur, wavewarp2, dan circularripple2.
+Tersangka terbukti dari berkas definisi efek resmi di assets APK,
+dibaca sebagai deskripsi perilaku tanpa menyalin shader:
+
+- lift adalah Copy Background, bukan pengangkat titik hitam. Inputnya
+  konten elemen dan comp; keluarannya campuran comp yang dimask alpha
+  konten dan konten sendiri sebesar fill. fill 0 berarti salinan latar
+  termask alpha shape. Renderer lama menafsirkannya sebagai LUT
+  pengangkat titik hitam dan menerapkan efek penyesuaian langsung ke
+  kanvas.
+- Opacity shape penyesuaian diabaikan renderer lama. Padahal opacity
+  elemen diterapkan sesudah efek saat backing dikompositkan, jadi
+  opacity memudar 1 ke 0 melemahkan seluruh hasil transform dan
+  pixelate di atas gambar asal. Hasil lama zoom pixelate kekuatan
+  penuh, hasil web campuran sekitar separuh kekuatan, terlihat dari
+  fraksi piksel tetangga yang hampir sama 0,84 lawan 0,33 dan
+  kecerahan lama lebih tinggi 10 sampai 16 poin.
+- vignette pixelate2 bukan kekuatan campuran hasil pixelate. Hasil
+  dicampur ke arah warna pangkat tiga yang dijepit 0,9 dan alpha
+  pangkat tiga, sebesar vignette kali smoothstep jarak posisi dalam
+  sel dari sudut sel, hanya bila size di atas 1,5. Itu grid gelap
+  halus pada hasil web. threshold adalah ambang alpha hasil sampel,
+  bukan luminansi; saturation menskalakan warna premultiplied dan
+  alpha sebesar max(alpha, saturation)/alpha. Ukuran sel sudah benar:
+  periode grid web terukur 14 piksel output, sama dengan size 25 kali
+  rasio 406/720. Titik sampel mengikuti rumus kisi definisinya,
+  bergeser setengah sel dari tengah sel geometris, kisi berpusat di
+  tengah layer bila screenSpace false, offset per seribu koordinat
+  ternormalisasi.
+- transform: offset per lima ratus koordinat layer ternormalisasi
+  dengan sumbu y terbalik, hasil dikali alpha, maskToLayer mengalikan
+  hasil dengan alpha asal, dan fill mengompositkan warna asal kali
+  fill di bawah hasil. Scale mengelilingi tengah layer sudah benar.
+
+Perbaikan: shape penyesuaian sekarang digambar ke backing berisi
+konten shape, lift menyalin comp termask alpha konten, efek berikutnya
+bekerja berurutan pada backing, lalu backing dikompositkan dengan
+opacity elemen. Pixelate2 dan transform mengikuti perilaku definisi
+resminya di atas. Yang masih pendekatan: tengah layer pixelate dan
+transform dianggap tengah kanvas, tanda putaran angle, dan lift pada
+layer media masih memakai LUT lama karena jalur sampling media belum
+punya akses comp.
+
+Render v8 pengaturan contoh yang sama (406x720, 30 FPS, 452 frame,
+35,6 detik, audio AAC utuh) memberi MAE lawan hasil web, v7 ke v8,
+indeks frame round(detik*30): detik 0,2 tetap 1,8, detik 0,5 tetap
+8,2, detik 1 tetap 7,5, detik 3 tetap 7,5, detik 5 tetap 7,5, detik
+6,3 turun 40,6 ke 21,5, detik 8,3 turun 46,6 ke 27,0, detik 11 tetap
+7,0, detik 12,1 turun 44,1 ke 27,7, detik 13 naik tipis 17,1 ke
+17,5, detik 14,5 tetap 7,9. Kecerahan rata-rata wilayah itu sekarang
+cocok dalam sekitar 2 poin. Sisa selisih wilayah pixelate dan
+transform diduga dari fase kisi sel, wavewarp2 shape penyesuaian yang
+bersamaan aktif, dan pendekatan gaussianblur serta circularripple2
+layer media di bawahnya.
+
+
+## Tahap 7: sisa wilayah pixelate Pak Ko Di, wavewarp2 (24 Desember 2026)
+
+Sesudah tahap 6, sisa selisih wilayah pixelate dan transform adalah
+detik 6,3 sebesar 21,5, detik 8,3 sebesar 27,0, detik 12,1 sebesar
+27,7, detik 13 sebesar 17,5, sedangkan detik kunci lain 1,8 sampai
+8,2. Sumbangan tersangka dipisahkan dengan varian diagnostik salinan
+workdir yang efeknya disembunyikan, diukur lawan hasil web pada detik
+yang sama. Tanpa semua wavewarp2 MAE turun ke 15,5, 20,1, 27,1, 12,9.
+Tanpa wavewarp2 shape penyesuaian saja turun ke 18,7, 23,6, 24,4,
+16,9. Tanpa gaussianblur dan circularripple2 nyaris tidak berubah,
+21,3, 27,1, 27,6, 16,2. Tanpa pixelate2 dan transform memburuk ke
+39,7, 42,7, 40,9, jadi kedua efek itu membantu. Fase kisi pixelate
+sumbu x sudah sama antara kedua hasil, puncak gradien sama-sama di
+modulo 14 yang sama dengan periode grid 14 piksel. Kesimpulan:
+tersangka utama wavewarp2, bukan fase kisi pixelate.
+
+Definisi resmi wavewarp2 di assets APK, dibaca sebagai deskripsi
+perilaku tanpa menyalin shader: parameter m1 berlabel spacing bawaan
+20, m2 berlabel magnitude bawaan 4, a1d arah rambat, a2d sudut warp
+relatif terhadap a1d, phase, damping, dampingSpace, dampingOrigin,
+screenSpace. Koordinat st adalah layerNorm atau screenNorm 0..1 sumbu
+y ke atas. Proyeksi st ke arah rambat a1d dikali m1 yang dilemahkan
+dampingSpace menjadi argumen sinus ditambah phase siklus. Titik
+sampel digeser sepanjang arah mutlak a1d+a2d sebesar m2/100 kali
+sinus itu, dilemahkan damping terhadap dampingOrigin. Jadi m1 adalah
+frekuensi ruang dan m2 amplitudo persen ternormalisasi, kebalikan
+tafsiran renderer lama yang menganggap m1 amplitudo piksel gelombang
+pertama dan m2 amplitudo gelombang kedua berperiode satu bentang.
+Selain itu layer media preset ini menumpuk dua wavewarp2, sedangkan
+renderer lama menyimpannya sebagai satu nilai sehingga hanya yang
+terakhir yang bekerja.
+
+Dua definisi pendamping ikut diluruskan. circularripple2: centerPoint
+bawaan titik asal, digeser per seribu dengan x terbalik relatif tengah
+layer, sumbu y diskalakan rasio aspek layar sebelum jarak radial
+dihitung, redaman smoothstep antara radius dalam dan luar yang
+masing-masing berjarak radius*feather/2 dari radius, amplitudo
+setengah strength, dan phase ditambahkan ke argumen sinus. Renderer
+lama memakai pusat [0,5, 0,5], amplitudo strength penuh, tanda sinus
+terbalik, dan redaman hanya di luar radius. gaussianblur: pass
+horizontal dan vertikal pada buffer downsample 2, ukuran kernel per
+sisi strength/2 * 1,14/12 * panjang diagonal ukuran preview dalam
+piksel buffer, sigma kernel adalah kernel dibagi 2,146. Renderer lama
+memakai sigma strength kali 5 persen sisi terpendek, sekitar separuh
+nilai resminya pada output contoh.
+
+Perbaikan: WavewarpParams mengikuti perilaku di atas, semua wavewarp2
+bertumpuk diterapkan berurutan, st layerNorm media didekati koordinat
+sumber ternormalisasi kanvas dan shape dari koordinat lokalnya,
+screenSpace memakai koordinat piksel tujuan, sumbu y ternormalisasi
+ke atas. CircularRippleParams dan sigma gaussianblur mengikuti rumus
+resminya, tengah layer ripple dianggap tengah kanvas dan ukuran
+preview blur dianggap ukuran output, keduanya pendekatan tersisa.
+
+Render v9 pengaturan contoh yang sama (406x720, 30 FPS, audio AAC
+utuh, efek dan blending belum ditafsirkan tidak ada) memberi MAE lawan
+hasil web, v8 ke v9, indeks frame round(detik*30): detik 0,2 tetap
+1,8, detik 0,5 tetap 8,2, detik 1 tetap 7,5, detik 3 tetap 7,5, detik
+5 tetap 7,5, detik 6,3 turun 21,5 ke 8,5, detik 8,3 turun 27,0 ke
+6,6, detik 11 tetap 7,0, detik 12,1 turun 27,7 ke 8,7, detik 13 turun
+17,5 ke 8,2, detik 14,5 tetap 7,9. Wilayah pixelate sekarang setara
+sisa preset. Selisih tersisa di kisaran 7 sampai 9 di hampir semua
+detik kunci, belum dipisahkan antara encode, resolusi, dan perilaku
+efek lain seperti oscillate3 dan motion blur.
+
+## Tahap 8: outro fourcolorgradient Pak Ko Di (24 Desember 2026)
+
+Sisa selisih outro sesudah tahap 7: detik 14,5 MAE 7,9 dengan
+rata-rata kecerahan web 5,8 dan maks 22 melawan kita 7,4 dan maks 24,
+detik 14 MAE 25,1, detik 13,5 MAE 61,0. Garis putih redup berputar
+memang isi preset, hasil kita tampil sebagai batang keras sempit yang
+terlalu terang sedangkan hasil web gradien lembut lebar.
+
+Parameter presetnya: shape rect tanpa fillColor aktif 13,050 sampai
+14,949 detik, size 110,086x100, lokasi tengah kanvas, skala
+1,354x7,133, rotasi 0 ke 720 derajat, opacity 0 ke 1 pada progres
+0,342 lalu ke 0. Efek berurutan tile mirror skala 1 phase 0 angle 0,
+lalu fourcolorgradient warna hitam, putih, hitam, putih, offset
+(0,-500), (500,-500), (500,0), offset4 absen, blend 0,496, alpha
+0,95, blendMode normal.
+
+Definisi resmi fourcolorgradient di assets APK, dibaca sebagai
+deskripsi perilaku tanpa menyalin shader: koordinat gradien adalah
+layerNorm, posisi warna offset dipetakan x/500 dan -y/500 sehingga
+offset bawaan, termasuk offset4 (0,0) yang absen di preset, adalah
+empat sudut layer. Tiap warna berbobot smoothstep dari satu
+dikurangi jarak layerNorm ke posisinya. Pembilang memakai bobot
+berpangkat 1/blend, penyebut jumlah bobot tanpa pangkat, alpha warna
+ikut di pembilang lalu alpha gradien dipaksa 1, ada dither
+sub-level. BlendMode normal memakai RGB gradien, multiply dan
+screen melawan warna konten, hasil akhir dicampur ke konten sebesar
+alpha efek. Definisi tile menandai dirinya overdraw dengan
+max-overdraw 0,5 dan mengulang konten elemen melewati batas layer.
+
+Tersangka dipisahkan dengan simulasi frame detik 14 dan 14,5:
+rumus resmi di layerNorm tanpa batas dengan dasar putih memberi MAE
+sekitar 0,6 sampai 0,7 sebelum encode, dasar hitam lebih buruk,
+koordinat layerNorm terpotong 0..1 lebih buruk, dan cakupan sebatas
+shape jauh lebih buruk. Jadi yang salah adalah ruang koordinat dan
+bobot jarak tafsiran lama, jarak terbalik piksel preset berpangkat
+2*blend, ditambah tile yang tidak diterapkan ke jalur shape warna
+sehingga gradien terpotong di tepi shape. Warna dasar putih, alpha,
+rotasi, dan opacity terbukti sudah benar.
+
+Perbaikan: FourColorGradientParams mengikuti perilaku resmi di
+layerNorm, shape ber-tile sebelum fourcolorgradient digambar ke
+kotak pembatas layar shape tertransformasi yang diperluas 1,5 kali
+sesuai max-overdraw 0,5, alpha konten sesudah tile dari pembungkusan
+mirror atau berulang, skala, dan angle tile. PENDEKATAN tersisa:
+geometri backing persis belum terbaca dari APK, perluasan kotak
+pembatas 1,5 kali dikalibrasi dari frame web, dan dither sub-level
+tidak ditiru.
+
+Render v10 pengaturan contoh yang sama (406x720, 30 FPS, audio AAC
+utuh, efek dan blending belum ditafsirkan tidak ada) memberi MAE
+lawan hasil web, v9 ke v10, indeks frame round(detik*30): detik 0,5
+tetap 8,11, detik 3 tetap 7,27, detik 6,3 tetap 8,39, detik 8,3
+tetap 6,47, detik 11 tetap 6,77, detik 13 turun 8,10 ke 8,09, detik
+13,5 turun 60,95 ke 4,22, detik 14 turun 25,09 ke 0,60, detik 14,5
+turun 8,03 ke 0,19, detik 14,9 tetap 0,00. Rata-rata dan maks detik
+14,5: web 5,83 dan 22, v10 5,87 dan 22. Outro sekarang wilayah
+paling cocok di preset.
+
 ## Lampiran: 315 efek dan parameternya
 
 Parameter inputImg dihilangkan dari tabel. Kategori internal berarti efek

@@ -156,12 +156,21 @@ pub struct EffectProperty {
 }
 
 /// Satu elemen `effect` pada layer. `locally_applied` adalah atribut
-/// `locallyApplied` sebagaimana tertulis; semantik persisnya belum
-/// terverifikasi dan dicatat di docs/format-notes.md.
+/// `locallyApplied` sebagaimana tertulis. Bedah APK tahap 3
+/// membuktikan atribut ini warisan format: aplikasi versi 5
+/// mem-parsing, menyimpan, dan menuliskannya kembali, tetapi tidak
+/// pernah membacanya di jalur render, jadi renderer mengabaikannya
+/// sama seperti aplikasi. Lihat docs/rea-alight-motion-apk.md.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Effect {
     pub id: String,
     pub locally_applied: bool,
+    /// Atribut `hidden` sebagaimana tertulis. Bedah APK tahap 2:
+    /// jalur render hanya menjalankan efek tidak hidden yang punya
+    /// shader group, jadi efek hidden dilewati renderer. Preset Pak
+    /// Ko Di membawa fade hidden pada layer pembuka yang sebelumnya
+    /// ikut diterapkan dan menggelapkan awal reveal lumakey.
+    pub hidden: bool,
     pub properties: Vec<EffectProperty>,
 }
 
@@ -236,13 +245,13 @@ impl TransformChannel {
 
     /// Nilai channel pada progres layer 0..1. Di luar keyframe pertama atau
     /// terakhir nilainya ditahan (clamp). Di antara dua keyframe nilainya
-    /// diinterpolasi mengikuti easing keyframe awal segmen (linear,
+    /// diinterpolasi mengikuti easing keyframe akhir segmen (linear,
     /// cubicBezier, elastic, elasticStep, bounce, cyclic, step, random,
     /// reverse, dan varian nama lama), atau linear bila easing tidak ada
-    /// atau tidak dikenal. Rumus easing dari bedah APK, lihat
-    /// docs/rea-alight-motion-apk.md tahap 2; arah easing (melekat pada
-    /// keyframe awal segmen) adalah asumsi yang dicatat di
-    /// docs/format-notes.md.
+    /// atau tidak dikenal. Rumus easing dan arah pelekatannya dari bedah
+    /// APK, lihat docs/rea-alight-motion-apk.md tahap 2 dan 4: nilai pada
+    /// suatu waktu memakai easing keyframe sesudah segmen, bukan
+    /// sebelumnya.
     pub fn sample(&self, progress: f64) -> Option<Vec<f64>> {
         if self.keyframes.is_empty() {
             return self.static_values.clone();
@@ -276,7 +285,7 @@ impl TransformChannel {
                 } else {
                     0.0
                 };
-                let weight = a
+                let weight = b
                     .easing
                     .as_deref()
                     .and_then(|easing| easing_weight(easing, raw))
@@ -343,7 +352,7 @@ impl TransformChannel {
                 } else {
                     0.0
                 };
-                let weight = a
+                let weight = b
                     .easing
                     .as_deref()
                     .and_then(|easing| easing_weight(easing, raw))
@@ -431,16 +440,24 @@ fn easing_weight(easing: &str, x: f64) -> Option<f64> {
 }
 
 /// CubicBezier baku ujung (0,0) dan (1,1). Penyelesaian x memakai
-/// Newton-Raphson 8 iterasi, 24 di dekat ujung, p1x dibatasi maks 0,95 dan
-/// p2x min 0,05. t negatif diekstrapolasi linear memakai kemiringan awal
+/// Newton-Raphson 8 iterasi, 24 di dekat ujung. Bedah APK membuktikan
+/// aplikasi membatasi p1x maks 0,95 dan p2x min 0,05 saat penyelesaian,
+/// tetapi pengukuran lawan hasil web preset Pak Ko Di (24 Desember
+/// 2026) menunjukkan mesin web tidak menerapkan batas itu: skala
+/// layer pembuka cubicBezier 0,42 0 0 1 di web sekitar 2 persen lebih
+/// kecil pada detik 0,5 sampai 0,6, persis selisih kurva tanpa batas,
+/// dan menyatu lagi di detik 1. Renderer mengikuti kurva baku tanpa
+/// batas itu supaya cocok dengan referensi terukur; ini penyimpangan
+/// sadar dari aplikasi, dicatat di docs/rea-alight-motion-apk.md
+/// tahap 5. t negatif diekstrapolasi linear memakai kemiringan awal
 /// kurva; t di atas 1 diekstrapolasi simetris memakai kemiringan akhir
 /// (laporan hanya menyebut t negatif). Bila p1x=p1y dan p2x=p2y hasilnya t.
 fn cubic_bezier(p1x: f64, p1y: f64, p2x: f64, p2y: f64, t: f64) -> f64 {
     if (p1x - p1y).abs() < f64::EPSILON && (p2x - p2y).abs() < f64::EPSILON {
         return t;
     }
-    let x1 = p1x.clamp(0.0, 0.95);
-    let x2 = p2x.clamp(0.05, 1.0);
+    let x1 = p1x.clamp(0.0, 1.0);
+    let x2 = p2x.clamp(0.0, 1.0);
     let curve = |u: f64, a: f64, b: f64| {
         let v = 1.0 - u;
         3.0 * v * v * u * a + 3.0 * v * u * u * b + u * u * u
@@ -715,7 +732,41 @@ fn simplex_noise_2d(x: f64, y: f64) -> f64 {
 
 #[cfg(test)]
 mod easing_tests {
-    use super::easing_weight;
+    use super::{easing_weight, Keyframe, TransformChannel};
+
+    #[test]
+    fn easing_belongs_to_the_keyframe_after_the_segment() {
+        // Bedah APK tahap 4: nilai di antara dua keyframe memakai easing
+        // keyframe sesudah segmen. Easing yang tertulis pada keyframe awal
+        // tidak mengatur segmen sesudahnya.
+        let kf = |t: f64, v: f64, easing: Option<&str>| Keyframe {
+            t,
+            values: vec![v],
+            easing: easing.map(str::to_string),
+        };
+        let ease_in_out = Some("cubicBezier 0.42 0 0.58 1");
+        let on_end = TransformChannel {
+            static_values: None,
+            keyframes: vec![kf(0.0, 0.0, None), kf(1.0, 1.0, ease_in_out)],
+        };
+        let quarter = on_end.sample(0.25).expect("nilai")[0];
+        assert!(
+            quarter < 0.25,
+            "easing di keyframe akhir membengkokkan segmen: {quarter}"
+        );
+        let on_start = TransformChannel {
+            static_values: None,
+            keyframes: vec![kf(0.0, 0.0, ease_in_out), kf(1.0, 1.0, None)],
+        };
+        let quarter = on_start.sample(0.25).expect("nilai")[0];
+        assert!(
+            (quarter - 0.25).abs() < 1e-9,
+            "easing di keyframe awal tidak mengatur segmen ini: {quarter}"
+        );
+        // Jalur tanpa alokasi renderer memakai arah yang sama.
+        let quarter = on_end.sample_components(0.25, [0.0; 3]).expect("nilai")[0];
+        assert!(quarter < 0.25);
+    }
 
     fn weight(easing: &str, t: f64) -> f64 {
         easing_weight(easing, t).expect("easing dikenal")
@@ -733,10 +784,13 @@ mod easing_tests {
         assert!(weight(ease, 0.0).abs() < 1e-9);
         assert!((weight(ease, 1.0) - 1.0).abs() < 1e-9);
         assert!((weight(ease, 0.5) - 0.5).abs() < 1e-6);
-        // p1x=1 dibatasi 0,95 dan p2x=0 dibatasi 0,05: tetap monoton naik.
-        let clamped = "cubicBezier 1 0 0 1";
-        assert!(weight(clamped, 0.25) < weight(clamped, 0.5));
-        assert!(weight(clamped, 0.5) < weight(clamped, 0.75));
+        // p2x=0 tidak dibatasi 0,05 seperti aplikasi, mengikuti
+        // pengukuran hasil web: kurva 0,42 0 0 1 pada t 0,258 memberi
+        // sekitar 0,405, bukan 0,344 versi berbatas.
+        let unclamped = "cubicBezier 0.42 0 0 1";
+        assert!((weight(unclamped, 0.258) - 0.405).abs() < 0.005);
+        assert!(weight(unclamped, 0.25) < weight(unclamped, 0.5));
+        assert!(weight(unclamped, 0.5) < weight(unclamped, 0.75));
         // t negatif ekstrapolasi linear kemiringan awal, bukan clamp ke 0.
         assert!(weight("cubicBezier 0.42 0 0.58 1", -0.1) <= 0.0);
         assert!(weight("cubicBezier 0.1 0.9 0.2 1", -0.1) < -0.5);
