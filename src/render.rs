@@ -619,6 +619,71 @@ fn media_geometry_affine(mut affine: Affine, layer: &Layer, preset: &Preset) -> 
 /// diskalakan ke ukuran output dengan filter Triangle. Sampling
 /// bilinear titik dari resolusi asli menimbulkan moire pada gambar detail,
 /// jadi gambar dasar sengaja didekatkan ke resolusi output.
+fn is_video_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "mp4" | "mov" | "webm" | "mkv" | "m4v"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// Dekode satu frame video lewat ffmpeg. Implementasi awal ini membuka satu
+/// proses per slot video per frame; benar secara timing, tetapi sengaja belum
+/// diklaim cepat. Upgrade path: decoder persisten per slot.
+fn video_frame(
+    path: &Path,
+    time_seconds: f64,
+    out_w: u32,
+    out_h: u32,
+) -> Result<image::RgbImage, RenderError> {
+    let filter =
+        format!("scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}");
+    let output = Command::new(ffmpeg_program())
+        .args(["-v", "error", "-stream_loop", "-1", "-i"])
+        .arg(path)
+        .args([
+            "-ss",
+            &format!("{:.6}", time_seconds.max(0.0)),
+            "-frames:v",
+            "1",
+            "-vf",
+            &filter,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()
+        .map_err(|error| msg(format!("gagal mendekode video {}: {error}", path.display())))?;
+    if !output.status.success() {
+        return Err(msg(format!(
+            "ffmpeg gagal mendekode video {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    image::RgbImage::from_raw(out_w, out_h, output.stdout)
+        .ok_or_else(|| msg(format!("frame video {} tidak lengkap", path.display())))
+}
+
+fn media_base_image(
+    path: &Path,
+    time_seconds: f64,
+    out_w: u32,
+    out_h: u32,
+) -> Result<image::RgbImage, RenderError> {
+    if is_video_path(path) {
+        video_frame(path, time_seconds, out_w, out_h)
+    } else {
+        timing_base_image(path, out_w, out_h)
+    }
+}
+
 fn timing_base_image(path: &Path, out_w: u32, out_h: u32) -> Result<image::RgbImage, RenderError> {
     let img = image::open(path)
         .map_err(|e| {
@@ -3023,7 +3088,9 @@ pub fn render_workdir_frame(
         .iter()
         .map(|(_, path, _)| {
             if use_timing {
-                timing_base_image(path, out_w, out_h)
+                media_base_image(path, time_ms / 1000.0, out_w, out_h)
+            } else if is_video_path(path) {
+                video_frame(path, time_ms / 1000.0, out_w, out_h)
             } else {
                 base_image(path, out_w, out_h)
             }
