@@ -2,8 +2,7 @@ use amrender_rs::cache::{
     cache_stats, describe_age, format_bytes, parse_prune_options, prune_cache, CacheOptions,
 };
 use amrender_rs::doctor::{parse_doctor_options, run_doctor};
-use amrender_rs::fetch::{load_preset, load_preset_with_options, FetchedPreset, LoadOptions};
-use amrender_rs::render::RenderPlan;
+use amrender_rs::fetch::{load_preset_with_options, FetchedPreset, LoadOptions};
 use amrender_rs::workspace;
 use std::env;
 use std::path::PathBuf;
@@ -29,6 +28,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
 
     match command {
         "inspect" => inspect(args).map(|()| ExitCode::SUCCESS),
+        "qr" => inspect_qr(args).map(|()| ExitCode::SUCCESS),
         "prepare" => prepare(args).map(|()| ExitCode::SUCCESS),
         "replace" => replace(args).map(|()| ExitCode::SUCCESS),
         "frame" => frame(args).map(|()| ExitCode::SUCCESS),
@@ -58,6 +58,22 @@ fn doctor(args: &[String]) -> Result<ExitCode, String> {
         print!("{}", report.render_text());
     }
     Ok(ExitCode::from(report.exit_code()))
+}
+
+fn inspect_qr(args: &[String]) -> Result<(), String> {
+    let path = args
+        .get(1)
+        .ok_or("penggunaan: amrender-rs qr <gambar.png|jpg|webp>")?;
+    let lower = path.to_ascii_lowercase();
+    if ![".png", ".jpg", ".jpeg", ".webp"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
+        return Err("perintah qr membutuhkan gambar png, jpg, jpeg, atau webp".to_string());
+    }
+    let mut forwarded = vec!["inspect".to_string()];
+    forwarded.extend(args.iter().skip(1).cloned());
+    inspect(&forwarded)
 }
 
 fn inspect(args: &[String]) -> Result<(), String> {
@@ -575,72 +591,79 @@ fn render(args: &[String]) -> Result<(), String> {
         );
         return Ok(());
     }
-    let path = args.get(1).ok_or(
-        "penggunaan: amrender-rs render --workdir <folder> --out hasil.mp4 [--height 720] [--fps 30]",
+    let input = args.get(1).ok_or(
+        "penggunaan: amrender-rs render <input> [--media foto1.jpg,foto2.png] [--res 720] [--fps 30] [--out hasil.mp4]",
     )?;
-    let fetched = load_preset(path).map_err(|error| error.to_string())?;
-    let preset = fetched.preset;
-
-    let mut media = Vec::new();
-    let mut output = PathBuf::from("amrender-output.mp4");
-    let mut target_height = None;
-    let mut fps = None;
-    let mut index = 2;
-
-    while index < args.len() {
-        match args[index].as_str() {
-            "--media" => {
-                let value = next_value(args, &mut index, "--media")?;
-                media.extend(
-                    value
-                        .split(',')
-                        .filter(|item| !item.is_empty())
-                        .map(PathBuf::from),
-                );
-            }
-            "--out" => output = PathBuf::from(next_value(args, &mut index, "--out")?),
-            "--res" => {
-                target_height = Some(parse_u32(next_value(args, &mut index, "--res")?, "--res")?)
-            }
-            "--fps" => fps = Some(parse_u32(next_value(args, &mut index, "--fps")?, "--fps")?),
-            other => return Err(format!("opsi render tidak dikenal: {other}")),
-        }
-        index += 1;
+    let options = load_options(args)?;
+    let output = PathBuf::from(
+        option_value(args, "--out").unwrap_or_else(|| "amrender-output.mp4".to_string()),
+    );
+    let height = option_value(args, "--height")
+        .or_else(|| option_value(args, "--res"))
+        .map(|value| parse_u32(&value, "--res"))
+        .transpose()?;
+    let fps = option_value(args, "--fps")
+        .map(|value| parse_u32(&value, "--fps"))
+        .transpose()?;
+    let media: Vec<PathBuf> = option_value(args, "--media")
+        .map(|value| {
+            value
+                .split(',')
+                .filter(|item| !item.trim().is_empty())
+                .map(|item| PathBuf::from(item.trim()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let fetched = load_preset_with_options(input, &options).map_err(|error| error.to_string())?;
+    if media.len() > fetched.preset.media_slots.len() {
+        return Err(format!(
+            "--media memberi {} berkas, preset hanya punya {} slot",
+            media.len(),
+            fetched.preset.media_slots.len()
+        ));
     }
-
-    let plan = RenderPlan::from_preset(&preset, media, output, target_height, fps)
-        .map_err(|error| error.to_string())?;
-
-    println!("Rencana render untuk: {}", plan.preset_title);
-    println!(
-        "Output: {} ({}x{}, {} FPS, {} ms)",
-        plan.output.display(),
-        plan.width,
-        plan.height,
-        plan.fps,
-        plan.duration_ms
-    );
-    println!("Media pengganti: {} berkas", plan.media_inputs.len());
-    println!(
-        "Audio preset: {}",
-        if plan.include_audio {
-            "ada"
-        } else {
-            "tidak ada"
+    let workdir = std::env::temp_dir().join(format!(
+        "amrender-rs-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let result = (|| -> Result<_, String> {
+        workspace::prepare_with_cache(&fetched, &workdir, &options.cache)?;
+        for (index, path) in media.iter().enumerate() {
+            workspace::replace_slot(&workdir, index + 1, path)?;
         }
+        amrender_rs::render::render_workdir(&workdir, &output, height, fps)
+            .map_err(|error| error.to_string())
+    })();
+    let cleanup = std::fs::remove_dir_all(&workdir);
+    let report = result?;
+    if let Err(error) = cleanup {
+        eprintln!(
+            "Peringatan: folder sementara {} gagal dibersihkan: {error}",
+            workdir.display()
+        );
+    }
+    println!(
+        "Render selesai: {} ({}x{}, {} FPS, {} frame, {:.1} detik render)",
+        report.output.display(),
+        report.width,
+        report.height,
+        report.fps,
+        report.frames,
+        report.elapsed_seconds
     );
-    println!("Argumen ffmpeg: {}", plan.ffmpeg_args().join(" "));
-    Err(
-        "render nyata berjalan dari folder kerja: jalankan prepare dulu, lalu render --workdir <folder> --out hasil.mp4"
-            .to_string(),
-    )
-}
-
-fn next_value<'a>(args: &'a [String], index: &mut usize, option: &str) -> Result<&'a str, String> {
-    *index += 1;
-    args.get(*index)
-        .map(String::as_str)
-        .ok_or_else(|| format!("opsi {option} butuh nilai"))
+    println!(
+        "Efek belum ditafsirkan: {}",
+        report.uninterpreted_effects.len()
+    );
+    println!(
+        "Blending belum ditafsirkan: {}",
+        report.uninterpreted_blending.len()
+    );
+    Ok(())
 }
 
 fn parse_u32(value: &str, option: &str) -> Result<u32, String> {
@@ -820,8 +843,7 @@ fn cache_command(args: &[String]) -> Result<(), String> {
 
 fn print_help() {
     println!(
-        "amrender-rs\n\nPenggunaan:\n  amrender-rs inspect <project.xml|paket.zip|gambar QR png/jpg/webp|https://alight.link/...|URL paket ZIP/XML>\n  amrender-rs render --workdir <folder> --out hasil.mp4 --height 720 --fps 30
-  amrender-rs prepare <input> --workdir <folder> [--replace 1=foto.jpg]
+        "amrender-rs\n\nPenggunaan:\n  amrender-rs inspect <project.xml|paket.zip|gambar QR png/jpg/webp|https://alight.link/...|URL paket ZIP/XML>\n  amrender-rs qr <gambar.png|jpg|webp>\n  amrender-rs render <input> --media foto1.jpg,foto2.png --res 720 --fps 30 --out hasil.mp4\n  amrender-rs render --workdir <folder> --out hasil.mp4 --height 720 --fps 30\n  amrender-rs prepare <input> --workdir <folder> [--replace 1=foto.jpg]
   amrender-rs replace --workdir <folder> --slot 1 --file foto.jpg
   amrender-rs frame --workdir <folder> --out frame.png --height 720 [--time-ms 1500]
   amrender-rs inspect <input> --workdir <folder>  (menampilkan slot yang diganti)

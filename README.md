@@ -18,7 +18,7 @@ Sudah bisa:
 - Membaca gambar QR (png, jpg, webp) dan menginspeksi payload-nya bila payload berupa URL https, XML preset, atau base64 berisi paket ZIP atau XML.
 - Perintah `prepare` mengunduh aset paket ke folder kerja (`assets/`), menulis `project.xml` dan `manifest.json`, dengan batas 64 MB per aset dan 256 MB total, nama berkas aman, dan laporan aset berhasil atau gagal.
 - Ganti slot foto lewat `prepare --replace 1=foto.jpg` atau perintah `replace`: gambar divalidasi bisa dibaca, disalin ke `replacements/`, dan dicatat di manifest. `inspect --workdir <folder>` menampilkan slot yang sudah diganti.
-- Perintah `frame` membuat PNG statis dari gambar slot pertama (pengganti bila ada) dengan crop tengah mengikuti rasio preset. Ini fondasi pipa gambar, bukan hasil render Alight Motion.
+- Perintah `frame --time-ms` merender PNG scene pada timestamp tertentu lewat jalur yang sama dengan video: timing, transformasi, efek, blending, shape, dan teks ikut dirender.
 - Parser membaca layer dari XML preset: jenis (shape, text, nullobj, embedScene, audio), waktu mulai dan selesai, urutan tumpukan, parent null object, scene bersarang di dalam embedScene, rujukan media, dan keyframe transformasi location, scale, rotation, dan opacity. Interpolasi antar keyframe mengikuti easing yang tertulis (linear, cubicBezier, elastic, elasticStep, bounce, cyclic, step, random, reverse, dan varian nama lama elastic_steps, steps, reversed) dengan rumus asli dari bedah APK Alight Motion dan easing keyframe akhir segmen yang mengatur segmen menuju keyframe itu, lihat docs/rea-alight-motion-apk.md tahap 2 dan 4. Bagian yang belum terbaca di bedah itu memakai pendekatan standar yang ditandai di kode: badan smoothstep Step, simplex dan faktor attenuation Random, remap skew dan pemaksaan ujung Cyclic. `inspect` menampilkan jumlah layer per jenis, rentang waktu layer media per slot, dan jumlah keyframe transformasi.
 - Perintah `render --workdir <folder>` merender MP4 dasar dari folder kerja hasil prepare. Bila project.xml memuat layer media dengan timing, render memakai rentang waktu layer nyata dan transformasi dasar yang diinterpolasi, termasuk transformasi parent. Bila timing tidak tersedia, render jatuh kembali ke pembagian rata antar slot dengan zoom perlahan dan crossfade, dan mode itu dicetak di output. Frame RGB24 di-pipe ke ffmpeg, encode H.264 yuv420p, trek audio preset di-mux sebagai AAC bila ada, termasuk aset yang dirujuk elemen audio XML apa pun mime-nya, misalnya berkas MP4 berisi trek AAC bermime video/mp4. Opsi `--height` dan `--fps` bisa diturunkan untuk uji cepat. Ini pendekatan jujur, bukan render scene Alight Motion.
 - Hasil resolusi tautan share menyimpan ID paket, metadata paket, daftar project di dalam paket, dan nama XML yang terpilih. `inspect` menampilkan daftar project itu dengan tanda [terpilih], dan `inspect --project <nama berkas|nama tanpa .xml|indeks>` serta `prepare --project ...` memilih project lain di paket yang sama lewat query `project=` layanan am web. Tanpa opsi itu perilaku lama tidak berubah. Opsi `--project` pada berkas lokal atau URL berkas langsung ditolak dengan error jelas.
@@ -195,6 +195,17 @@ cargo run --release -- frame --workdir kerja --out frame.png --height 720 --time
 
 Perintah `frame` memakai jalur scene yang sama dengan video: timing, transformasi,
 efek, blending, shape, dan teks ikut dirender pada `--time-ms`.
+
+Render satu langkah (butuh ffmpeg), workdir sementara dibuat dan dibersihkan otomatis:
+
+```bash
+cargo run --release -- render fixtures/visual-regression.xml --media foto.jpg --res 720 --fps 30 --out hasil.mp4
+cargo run --release -- qr fixtures/synthetic-qr.png
+```
+
+`--media` dipetakan menurut urutan `slot-N` hasil inspect. Jalur ini memakai
+opsi cache dan project yang sama dengan prepare. Slot video belum didukung.
+Panduan agent CLI tersedia di `SKILL.md`.
 
 Render MP4 dasar dari folder kerja hasil prepare (butuh ffmpeg):
 
