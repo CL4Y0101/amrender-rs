@@ -696,14 +696,6 @@ mod tests {
         dir
     }
 
-    fn output(stdout: &str) -> Result<ToolOutput, String> {
-        Ok(ToolOutput {
-            success: true,
-            stdout: stdout.to_string(),
-            stderr: String::new(),
-        })
-    }
-
     #[test]
     fn parses_ffmpeg_and_ffprobe_versions() {
         assert_eq!(

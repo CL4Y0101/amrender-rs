@@ -467,13 +467,21 @@ fn frame(args: &[String]) -> Result<(), String> {
         .map(|v| v.parse().map_err(|_| "nilai --height harus angka positif"))
         .transpose()?
         .unwrap_or(720);
-    let (w, h) = workspace::render_static_frame(
+    let time_ms: f64 = option_value(args, "--time-ms")
+        .map(|v| {
+            v.parse()
+                .map_err(|_| "nilai --time-ms harus angka non-negatif")
+        })
+        .transpose()?
+        .unwrap_or(0.0);
+    let (w, h) = amrender_rs::render::render_workdir_frame(
         std::path::Path::new(&workdir),
         std::path::Path::new(&out),
-        height,
-    )?;
-    println!("Frame statis: {out} ({w}x{h})");
-    println!("Catatan: komposit gambar slot pertama saja, bukan hasil render Alight Motion.");
+        time_ms,
+        Some(height),
+    )
+    .map_err(|error| error.to_string())?;
+    println!("Frame scene: {out} ({w}x{h}, {time_ms:.3} ms)");
     Ok(())
 }
 
@@ -815,7 +823,7 @@ fn print_help() {
         "amrender-rs\n\nPenggunaan:\n  amrender-rs inspect <project.xml|paket.zip|gambar QR png/jpg/webp|https://alight.link/...|URL paket ZIP/XML>\n  amrender-rs render --workdir <folder> --out hasil.mp4 --height 720 --fps 30
   amrender-rs prepare <input> --workdir <folder> [--replace 1=foto.jpg]
   amrender-rs replace --workdir <folder> --slot 1 --file foto.jpg
-  amrender-rs frame --workdir <folder> --out frame.png --height 720
+  amrender-rs frame --workdir <folder> --out frame.png --height 720 [--time-ms 1500]
   amrender-rs inspect <input> --workdir <folder>  (menampilkan slot yang diganti)
   amrender-rs inspect <tautan share> [--project <nama|nama tanpa .xml|indeks>]
   amrender-rs prepare <tautan share> --workdir <folder> [--project <nama|indeks>]

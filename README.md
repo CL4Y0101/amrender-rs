@@ -190,8 +190,11 @@ Menyiapkan folder kerja, mengganti slot, dan membuat frame statis:
 cargo run -- prepare https://alight.link/kodepreset --workdir kerja --replace 1=foto.jpg
 cargo run -- replace --workdir kerja --slot 2 --file foto2.jpg
 cargo run -- inspect https://alight.link/kodepreset --workdir kerja
-cargo run -- frame --workdir kerja --out frame.png --height 720
+cargo run --release -- frame --workdir kerja --out frame.png --height 720 --time-ms 1500
 ```
+
+Perintah `frame` memakai jalur scene yang sama dengan video: timing, transformasi,
+efek, blending, shape, dan teks ikut dirender pada `--time-ms`.
 
 Render MP4 dasar dari folder kerja hasil prepare (butuh ffmpeg):
 
@@ -206,6 +209,24 @@ untuk render satu thread. AMRENDER_PROFILE=1 menambahkan profil waktu
 per kategori ke catatan render.
 Render posisi lama `render <project.xml>` hanya menampilkan rencana dan
 mengarahkan ke alur prepare lalu render --workdir.
+
+Bandingkan frame aktual dengan PNG referensi secara deterministik:
+
+```bash
+cargo run --example compare_frames -- actual.png reference.png --max-mae 8
+cargo run --release --example benchmark_frame -- kerja 1000 720 20
+```
+
+Output JSON memuat `mae_rgba` serta `max_error`; perintah gagal bila MAE
+melewati batas. Simpan fixture dan PNG referensi yang hak pakainya jelas di
+luar `.gitignore`, lalu jalankan perintah ini dalam CI.
+
+`benchmark_frame` menerima workdir, waktu milidetik, tinggi output, dan jumlah
+iterasi. Pengukuran termasuk baca XML/media, render, encode PNG, dan I/O;
+bukan FPS playback atau throughput render video. Fixture clean-room
+`fixtures/visual-regression.xml` diuji oleh `tests/visual_regression.rs`:
+frame timestamp sama harus identik, timestamp berbeda harus berubah.
+Ini uji determinisme, bukan bukti kesamaan dengan Alight Motion.
 
 ## Test dan build
 

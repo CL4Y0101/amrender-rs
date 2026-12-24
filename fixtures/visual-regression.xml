@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Fixture clean-room sintetis. Bukan salinan preset atau output pihak lain. -->
+<scene title="Regresi Visual Sintetis" width="160" height="240" totalTime="2000" fps="30">
+  <media uri="amproj:source.png" type="image/png" duration="0" />
+  <shape id="1" label="Media bergerak" startTime="0" endTime="2000"
+         fillType="media" fillImage="amproj:source.png" mediaFillMode="fill" s=".rect">
+    <transform>
+      <location>
+        <kf t="0" v="70,120,0" />
+        <kf t="1" v="90,120,0" e="cubicBezier 0.42 0 0.58 1" />
+      </location>
+      <scale value="0.8,0.8" />
+      <rotation><kf t="0" v="-8" /><kf t="1" v="8" /></rotation>
+      <opacity><kf t="0" v="0.4" /><kf t="0.5" v="1" /><kf t="1" v="0.4" /></opacity>
+    </transform>
+    <property name="size" type="vec2" value="80,120" />
+    <effect id="com.alightcreative.effects.tile" locallyApplied="false">
+      <property name="scale" type="float" value="1" />
+      <property name="mirror" type="bool" value="true" />
+      <property name="phase" type="float" value="0.08" />
+    </effect>
+    <effect id="com.alightcreative.effects.exposure" locallyApplied="false">
+      <property name="exposure" type="float" value="0.2" />
+      <property name="gamma" type="float" value="1" />
+      <property name="offset" type="float" value="0" />
+    </effect>
+  </shape>
+  <shape id="2" label="Overlay" startTime="0" endTime="2000" fillType="color" s=".roundrect" blending="screen">
+    <transform><location value="80,120,0" /><rotation value="12" /><opacity value="0.45" /></transform>
+    <fillColor value="#ff2450a4" />
+    <property name="size" type="vec2" value="42,68" />
+    <property name="cornerRadius" type="float" value="12" />
+  </shape>
+</scene>

@@ -2966,6 +2966,108 @@ fn parse_render_threads(value: Option<&str>) -> usize {
         .clamp(1, 8)
 }
 
+/// Render satu frame scene dari folder kerja hasil `prepare` memakai jalur
+/// yang sama dengan render video. `time_ms` dibatasi ke durasi preset.
+pub fn render_workdir_frame(
+    workdir: &Path,
+    output: &Path,
+    time_ms: f64,
+    target_height: Option<u32>,
+) -> Result<(u32, u32), RenderError> {
+    if !workdir.is_dir() {
+        return Err(msg(format!(
+            "folder kerja tidak ditemukan: {}. Jalankan prepare dulu.",
+            workdir.display()
+        )));
+    }
+    let manifest = read_manifest(workdir).map_err(msg)?;
+    let preset_w = manifest["width"].as_u64().unwrap_or(0) as u32;
+    let preset_h = manifest["height"].as_u64().unwrap_or(0) as u32;
+    let duration_ms = manifest["duration_ms"].as_u64().unwrap_or(0);
+    if preset_w == 0 || preset_h == 0 || duration_ms == 0 {
+        return Err(msg(
+            "manifest tidak memuat dimensi atau durasi preset, folder kerja tidak valid",
+        ));
+    }
+    if !time_ms.is_finite() || time_ms < 0.0 {
+        return Err(msg("waktu frame harus angka non-negatif dalam milidetik"));
+    }
+    let (out_w, out_h) = scaled_dimensions(preset_w, preset_h, target_height);
+    let slots = slot_images(workdir, &manifest)?;
+    let preset = parse_preset_file(workdir.join("project.xml")).ok();
+    let use_timing = preset.as_ref().is_some_and(|preset| {
+        preset.layers.iter().any(|layer| {
+            layer.depth == 0
+                && layer.is_media()
+                && !layer.hidden
+                && layer.start_ms.is_some()
+                && layer.end_ms.is_some()
+        })
+    });
+    let slot_position: std::collections::HashMap<String, usize> = manifest
+        .get("slots")
+        .and_then(Value::as_array)
+        .map(|manifest_slots| {
+            manifest_slots
+                .iter()
+                .enumerate()
+                .filter_map(|(position, slot)| {
+                    slot.get("uri")
+                        .and_then(Value::as_str)
+                        .map(|uri| (uri.to_string(), position))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let bases: Vec<image::RgbImage> = slots
+        .iter()
+        .map(|(_, path, _)| {
+            if use_timing {
+                timing_base_image(path, out_w, out_h)
+            } else {
+                base_image(path, out_w, out_h)
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    if bases.is_empty() {
+        return Err(msg(
+            "preset tidak memiliki gambar media yang dapat dirender",
+        ));
+    }
+    let time_ms = time_ms.min(duration_ms as f64);
+    let frame = if use_timing {
+        let preset = preset.as_ref().expect("preset ada pada jalur timing");
+        timing_frame_with_parents(
+            preset,
+            &parent_index(preset),
+            &slot_position,
+            &bases,
+            time_ms,
+            1000.0 / preset.fps.max(1) as f64,
+            out_w,
+            out_h,
+        )
+    } else {
+        let duration_seconds = duration_ms as f64 / 1000.0;
+        let (index, progress, fade) = slot_at_time(time_ms / 1000.0, duration_seconds, bases.len());
+        let mut image = slot_frame(&bases[index], progress, out_w, out_h);
+        if let Some((next, weight)) = fade {
+            image = blend(&image, &slot_frame(&bases[next], 0.0, out_w, out_h), weight);
+        }
+        image
+    };
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| msg(format!("gagal membuat folder output: {error}")))?;
+        }
+    }
+    frame
+        .save(output)
+        .map_err(|error| msg(format!("gagal menulis frame PNG: {error}")))?;
+    Ok((out_w, out_h))
+}
+
 /// Render MP4 dasar dari folder kerja hasil prepare.
 pub fn render_workdir(
     workdir: &Path,
