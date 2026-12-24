@@ -1,3 +1,4 @@
+pub mod blend;
 pub mod cache;
 pub mod doctor;
 pub mod effects;
@@ -8,6 +9,7 @@ pub mod qr;
 pub mod render;
 pub mod workspace;
 
+pub use blend::{blend_rgb, BlendingMode};
 pub use cache::{CacheOptions, ResolutionSource};
 pub use fetch::{
     classify_url, fetch_preset, fetch_preset_with_options, fetch_preset_with_project, load_preset,

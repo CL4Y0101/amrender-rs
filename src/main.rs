@@ -232,6 +232,27 @@ fn print_layer_summary(preset: &amrender_rs::model::Preset) {
             }
         }
     }
+    let blending = preset.blending_summaries();
+    if !blending.is_empty() {
+        println!(
+            "Blending: {}",
+            blending
+                .iter()
+                .map(|(mode, count)| {
+                    format!(
+                        "{} x{count}{}",
+                        mode.xml_id(),
+                        if mode.is_interpreted() {
+                            ""
+                        } else {
+                            " [belum ditafsirkan]"
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
     let channel_count = |pick: fn(&amrender_rs::model::LayerTransform) -> usize| {
         preset
             .layers
@@ -525,11 +546,24 @@ fn render(args: &[String]) -> Result<(), String> {
             "Efek belum ditafsirkan: {}",
             format_effects(&report.uninterpreted_effects)
         );
+        println!(
+            "Blending belum ditafsirkan: {}",
+            if report.uninterpreted_blending.is_empty() {
+                "tidak ada".to_string()
+            } else {
+                report
+                    .uninterpreted_blending
+                    .iter()
+                    .map(|(id, count)| format!("{id} x{count}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        );
         for note in &report.notes {
             println!("Catatan: {note}");
         }
         println!(
-            "Catatan: render dasar dengan transformasi, tafsiran pendekatan efek inventaris preset, shape warna, gradien, dan teks font sistem pengganti, mask dan blending selain clip mask teks serta efek di luar inventaris belum ditiru, bukan hasil render Alight Motion."
+            "Catatan: render dasar dengan transformasi, tafsiran pendekatan efek inventaris preset, shape warna, gradien, teks font sistem pengganti, serta blending dan urutan pass mengikuti perilaku asli dari bedah APK (mode exclude dan tak dikenal dilaporkan di atas), efek di luar inventaris belum ditiru, bukan hasil render Alight Motion."
         );
         return Ok(());
     }

@@ -174,16 +174,21 @@ hasil atau cuplikan payload dari pesan errornya di dokumen ini.
   keduanya tertutup autentikasi aplikasi.
 - Aturan lengkap menentukan slot yang boleh diganti pada semua jenis preset, termasuk layer tersembunyi, overlay luma, overlay chroma, watermark, video, dan media di scene bersarang.
 - Makna persis efek yang ditafsirkan sebagai pendekatan (kedua belas
-  jenis inventaris Lugu v3), efek di luar inventaris itu, serta mask,
-  teks, dan blending. Easing selain cubicBezier juga belum ditafsirkan.
-  Arah easing keyframe (melekat pada keyframe awal atau akhir segmen)
+  jenis inventaris Lugu v3), efek di luar inventaris itu, serta mask
+  dan teks. Blending dan urutan pass mengikuti perilaku asli dari
+  bedah APK, kecuali semantik exclude, rumus subtract, divide, dan
+  soft-overlay, serta mask selain clip teks dan clipping mask yang
+  masih pendekatan. Easing memakai rumus asli dari bedah APK
+  (docs/rea-alight-motion-apk.md tahap 2), kecuali badan smoothstep
+  Step, simplex dan attenuation Random, serta remap skew dan pemaksaan
+  ujung Cyclic yang masih pendekatan standar. Arah easing keyframe (melekat pada keyframe awal atau akhir segmen)
   belum terverifikasi; implementasi mengasumsikan melekat pada keyframe
   awal segmen.
 - Ekstraksi aset dari paket ZIP lokal atau URL ZIP ke folder kerja.
 - Kesamaan hasil render dengan Alight Motion. Render memakai timing,
   transformasi, tafsiran pendekatan efek inventaris, shape warna dan
-  gradien, dan teks font sistem pengganti, tanpa mask dan blending
-  penuh atau efek lain preset.
+  gradien, teks font sistem pengganti, serta blending dan urutan
+  pass dari bedah APK, tanpa mask penuh atau efek lain preset.
 
 ## Keputusan parser tahap pertama
 
@@ -263,8 +268,15 @@ Diverifikasi 24 Desember 2026 dari XML preset Vynz Lugu v3:
   rotation 3, opacity 35. Total elemen kf 463, sisanya keyframe properti
   efek yang belum ditafsirkan.
 - Easing e yang teramati antara lain cubicBezier dengan empat angka,
-  elastic, reverse elastic, dan cyclic. Hanya cubicBezier yang
-  diinterpolasi persis; easing lain jatuh ke linear.
+  elastic, reverse elastic, dan cyclic. Nama XML dan urutan parameter
+  semua easing terkonfirmasi dari bedah APK: linear; cubicBezier p1x p1y
+  p2x p2y; elastic stepLength attack decay magnitude; elasticStep
+  stepLength magnitude; bounce firstStepLength bounciness; cyclic
+  stepLength sharpness skew decay reserved; step stepLength smoothing;
+  random frequency magnitude seed attenuation warp tilt; reverse diikuti
+  easing dasar, plus varian lama elastic_steps, steps, reversed.
+  Rumusnya diimplementasikan dari deskripsi perilaku di
+  docs/rea-alight-motion-apk.md tahap 2.
 - Properti size vec2 pada shape media bernilai 540x960 atau 540x959,5,
   setengah kanvas, dan efek tile terpasang pada hampir semua shape media.
   Geometri persisnya belum dipastikan, jadi render memperlakukan gambar
@@ -558,6 +570,61 @@ terbesar adalah sampling media dengan sampel subframe motion blur;
 optimasi lanjutan yang belum dikerjakan antara lain matematika f32
 atau GPU, yang keduanya mengubah hasil numerik dan belum diputuskan.
 
+## Blending dan urutan pass
+
+Perilaku dari bedah APK tahap 2 (docs/rea-alight-motion-apk.md),
+diimplementasikan 24 Desember 2026:
+
+- Parser membaca atribut blending elemen jadi 29 mode resmi: normal,
+  multiply, screen, mask, clipping-mask, exclude, diff, exclusion,
+  lighten, darken, lighter-color, darker-color, color-burn,
+  linear-burn, color-dodge, linear-dodge, overlay, soft-light,
+  hard-light, soft-overlay, vivid-light, linear-light, pin-light,
+  hue, saturation, color, luminance, subtract, divide. Id di luar
+  daftar itu dipertahankan sebagai Unknown dengan id mentahnya.
+  Inspect menampilkan inventarisnya, render melaporkan mode yang
+  belum ditafsirkan (exclude dan Unknown) beserta jumlahnya, dan
+  elemennya digambar normal, bukan hilang diam-diam.
+- Urutan pass per elemen mengikuti aslinya: elemen hidden dilewati,
+  transform kamera dan parenting masuk affine konten, jalur khusus
+  membuka lapisan backing bila blending bukan normal, elemen
+  berikutnya clipping mask, atau ada efek visual maupun dekorasi
+  tepi dan opacity di bawah 1. Di dalam backing konten digambar
+  opacity 1 beserta efek visualnya berurutan sesuai daftar, lalu
+  opacity elemen diterapkan sesudah efek saat backing dikompositkan,
+  dan hasilnya di-blend melawan komposisi di bawah. Bila opacity di
+  bawah 1 dan ada efek blend, yang di-blend adalah hasil yang sudah
+  dilemahkan opacity, sama seperti dua lapisan pada aplikasi asli.
+  Screen di aplikasi asli tanpa backing store; di sini backing
+  dipakai internal supaya rumus screen melawan komposisi bisa
+  dihitung pada kanvas opak. Shape penyesuaian ber-efek comp selalu
+  langsung ke komposisi di bawah, tidak pernah backing.
+- Clipping mask adalah elemen berikutnya yang bertanda
+  clipping-mask: digambar sesudah elemen dasar dan efeknya, alpha-nya
+  memotong alpha backing elemen dasar, dan mask-nya sendiri tidak
+  digambar. Beberapa clipping-mask berurutan memotong bertahap.
+  Clipping-mask tanpa elemen dasar dilewati. Mode mask yang lama
+  tetap dipakai sebagai kotak clip teks di scene yang sama dari
+  pengamatan preset nyata, itu pendekatan terpisah.
+- Rumus blend per piksel adalah rumus baku industri keluarga W3C
+  yang ditulis sendiri, shader asli tidak disalin. Subtract, divide,
+  dan soft-overlay memakai rumus sederhana yang dikenal umum dan
+  ditandai pendekatan di kode karena belum terverifikasi terhadap
+  shader aslinya. Semantik exclude belum diketahui.
+- Verifikasi: unit test rumus tiap mode pada piksel contoh, opacity
+  sesudah efek dan sesudah blend, clipping mask memotong layer di
+  bawahnya, dan mode tak dikenal dilaporkan. Render ulang Lugu v3
+  pengaturan contoh yang sama (406x720, 30 FPS, 618 frame) selesai
+  36,1 detik. Preset itu hanya memuat blending mask dua kali dan
+  tidak ada mode blend, jadi perubahan frame lawan render easing
+  sebelumnya (388 dari 618 frame berbeda, identik pada 10,57 sampai
+  18,07 detik) berasal dari urutan pass baru: teks ber-border dan
+  shadow dengan opacity cyclic kini dikompositkan opacity sekali
+  sesudah dekorasi tepi, dan elemen berefek dengan opacity di bawah
+  1 lewat backing. Selisih rata-rata per kanal di bawah 1,3 dan
+  terlokalisasi di wilayah teks dan ramp opacity, ditambah
+  propagasi encode ulang H.264.
+
 ## Perintah doctor
 
 `amrender-rs doctor [--cache-dir <folder>] [--online] [--json]`
@@ -602,3 +669,97 @@ font Noto Sans Bold, 4 core), doctor --online menambah pemeriksaan
 layanan yang menjawab HTTP 200, keluaran --json bisa diparse, dan
 AMRENDER_FFMPEG yang menunjuk path tidak ada menghasilkan status
 GAGAL dengan kode keluar 1.
+
+## Prioritas efek Pak Ko Di dan audio MP4
+
+Preset uji kedua, #Ryzenzkidss: Pak Ko Di (720x1280, 60 FPS, 15,049
+detik, 3 slot, 32 layer, 137 elemen efek 17 jenis), render uji
+pertama 406x720 30 FPS selesai 22,0 detik tetapi bisu dan ekornya
+hitam. Temuan dan perbaikannya:
+
+- Audio: elemen `audio` merujuk berkas MP4 bermime video/mp4 yang
+  berisi trek AAC, sedangkan pemilihan berkas audio lama hanya
+  menerima mime audio/* sehingga treknya dilewati. Sekarang aset yang
+  dirujuk elemen audio XML diterima apa pun mime-nya, fallback mime
+  audio/* tetap ada. Terverifikasi ffprobe render v2: trek AAC
+  15,049 detik di samping video H.264.
+- motionblur3 x15 dan motionblur2 x1: definisi resmi motionblur 1
+  sampai 4 berparameter identik (tune, usePos, useScale, useAngle),
+  versi lama deprecated. Semuanya dipetakan ke jalur sampel subframe
+  motionblur4 yang sama. Perbedaan semantik antar versi di luar
+  parameter itu belum diketahui, jadi pemetaan ini pendekatan.
+- gaussianblur x9: strength keyframe 0,3 turun ke 0. Definisi resmi
+  strength bawaan 0,15 rentang 0..2 dengan buffer downsample 2.
+  Diimplementasikan sebagai pass pasca pada lapisan backing elemen:
+  tiga box blur terpisah horizontal dan vertikal pada buffer
+  premultiplied. PENDEKATAN: sigma dianggap strength kali 5 persen
+  sisi terpendek output (strength 0,3 pada 406x720 memberi sigma
+  sekitar 6 piksel), pemetaan persisnya belum terverifikasi.
+- circularripple2 x9: frequency keyframe 8,5 ke 1,56, radius 0,8,
+  strength keyframe 0,025 ke 0,005, phase 0, feather 0,1.
+  Diimplementasikan sebagai pass pasca riak radial pada backing:
+  geseran radial sinusoidal terhadap jarak dari pusat, amplitudo
+  strength kali sisi terpendek, memudar smoothstep di tepi radius
+  selebar feather. PENDEKATAN: tanda geseran, phase sebagai siklus,
+  dan ruang koordinat jarak belum terverifikasi.
+- fourcolorgradient x1 pada shape warna tanpa fillColor, size
+  110x100, scale 1,35 dan 7,13, rotasi 0 ke 720 derajat, opacity
+  ramp, aktif 13,05 sampai 14,949 detik. Warna hitam, putih, hitam,
+  putih dengan offset bawaan resmi (0,-500), (500,-500), (500,0),
+  (0,0), blend 0,496, alpha 0,95, blendMode 0 normal. Shape tanpa
+  fillColor ber-efek ini sekarang digambar dengan dasar putih opak,
+  warna titik lokal layer adalah rata-rata berbobot jarak terbalik
+  keempat posisi warna berpangkat 2 kali blend, dicampur ke dasar
+  sebesar alpha mengikuti blendMode (0 normal, 1 multiply, 2
+  screen). PENDEKATAN: ruang koordinat posisi warna dianggap piksel
+  preset dari tengah layer, belum terverifikasi. Ekor render v2 pada
+  14,5 detik rata-rata brightness 44,3 lawan 0,0 pada render pertama,
+  bar gradien abu berputar terlihat, tidak hitam lagi.
+- Render v2 pengaturan contoh yang sama selesai 33,2 detik (naik
+  dari 22,0 detik karena sampel subframe motionblur3 dan pass pasca
+  blur serta riak), 452 frame, ukuran 3.440.388 byte. Efek ditafsirkan
+  bertambah motionblur3, circularripple2, gaussianblur, motionblur2,
+  dan fourcolorgradient. Yang masih belum ditafsirkan dari preset
+  ini: wipe2 x5, pixelate2 x3, transform x3, lumakey3 x1, swing2 x1.
+  Cek visual grid detik 1, 3, 5, 7, 9, 11, 13, 14,5: ghosting motion
+  blur terlihat pada detik 11, blur kuat pada detik 13, riak halus
+  pada segmen tile, ekor gradien berputar tidak hitam.
+
+- Sisa efek preset Pak Ko Di diimplementasikan sesudah render v2:
+  wipe2 x5 pada lima layer media yang sama, angle 90, feather 0,
+  pita start/end berurutan 0..0,2 sampai 0,8..1, mulai bergantian
+  4016 sampai 5416 ms dan selesai bersama 5982 ms. Ditafsirkan
+  sebagai mask alpha pita: titik kanvas ternormalisasi diproyeksikan
+  ke arah angle, alpha penuh hanya di antara start dan end, feather
+  melembutkan kedua tepi smoothstep. Diterapkan sebagai pass pasca
+  pada backing elemen, dan pada shape penyesuaian memask komposisi
+  di bawahnya. PENDEKATAN: tanda arah angle dan ruang koordinat
+  persisnya belum terverifikasi.
+- pixelate2 x3 dan transform x3 pada tiga shape penyesuaian yang
+  sama, aktif 5966..6765, 7900..8699, dan 11750..12549 ms, bersama
+  tile dan lift fill 0, opacity shape memudar 1 ke 0. transform
+  scale berkeyframe 1 ke 1,7, angle 0, maskToLayer false, alpha 1,
+  fill 0, sample 1: ditafsirkan men-zoom komposisi di bawahnya
+  mengelilingi tengah kanvas, offset piksel preset, alpha mencampur
+  hasil ke asal, maskToLayer memotong alpha hasil ke alpha asal,
+  sample 0 tetangga terdekat dan selain itu bilinear, fill mengisi
+  luar sumber dengan warna tepi sebesar fill. pixelate2 size 25,
+  vignette 1, stretch 1,1, angle 0, screenSpace false, threshold 0,
+  saturation 0: sel sebesar size piksel preset kali rasio output
+  dan stretch, digeser offset, diputar angle, warna sel sampel titik
+  tengahnya. PENDEKATAN: vignette sebagai kekuatan campuran merata,
+  threshold menjaga piksel lebih gelap dari ambang, saturation
+  faktor 1+saturation, semantik fill dan screenSpace belum
+  terverifikasi. Keduanya juga jalan sebagai pass pasca backing
+  pada elemen biasa.
+- Render v3 pengaturan contoh yang sama selesai 35,1 detik, 452
+  frame, ukuran 3.269.460 byte, audio AAC utuh. Efek belum
+  ditafsirkan dari preset ini tinggal lumakey3 x1 dan swing2 x1.
+  Lawan v2: frame detik 1, 3, 11, 13, dan 14,5 identik; wilayah
+  transisi wipe berubah besar (selisih rata-rata per kanal 29,4
+  pada 4,5 detik, 12,6 pada 5 detik, 3,6 pada 5,5 detik) dan inset
+  detik 5 kini tampil berstrip pita horizontal; segmen transform
+  dan pixelate berubah 32,9 pada 6,3 detik, 34,7 pada 8,3 detik,
+  dan 49,8 pada 12,1 detik, dengan fraksi piksel tetangga horizontal
+  bernilai sama naik dari sekitar 0,29 menjadi 0,63 pada dua segmen
+  pertama, tanda sel pixelate bekerja.

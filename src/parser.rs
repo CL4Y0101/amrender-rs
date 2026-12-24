@@ -1,3 +1,4 @@
+use crate::blend::BlendingMode;
 use crate::model::{
     AudioTrack, Effect, EffectProperty, Keyframe, Layer, LayerTransform, MediaAsset, MediaSlot,
     Preset, TextLayer, TransformChannel,
@@ -361,7 +362,7 @@ fn layer_from_element(
             .and_then(|fill| fill.attr("value"))
             .map(str::to_string),
         shape_type: element.attr("s").map(str::to_string),
-        blending: element.attr("blending").map(str::to_string),
+        blending: element.attr("blending").map(BlendingMode::from_xml_id),
         corner_radius,
         text,
         size,

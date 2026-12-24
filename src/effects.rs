@@ -5,15 +5,18 @@
 //! sisanya masing-masing 1 sampai 2. Renderer CPU menafsirkan kedua belas
 //! jenis itu sebagai pendekatan: tile, oscillate3, exposure, fade,
 //! motionblur4 (sampel subframe temporal di crate::render), lift,
-//! wavewarp2, flip3, shake2, spin, swirl4, dan warpblur. Semantik parameternya
-//! adalah pendekatan yang dicatat di docs/format-notes.md, bukan kesamaan
-//! hasil dengan Alight Motion. Efek lain dilaporkan jelas di output
-//! render, bukan diam-diam diabaikan.
+//! wavewarp2, flip3, shake2, spin, swirl4, dan warpblur. Preset uji
+//! Pak Ko Di (24 Desember 2026) menambah motionblur versi lama (1, 2, 3),
+//! gaussianblur, circularripple2, fourcolorgradient, wipe2,
+//! pixelate2, dan transform. Semantik
+//! parameternya adalah pendekatan yang dicatat di docs/format-notes.md,
+//! bukan kesamaan hasil dengan Alight Motion. Efek lain dilaporkan jelas
+//! di output render, bukan diam-diam diabaikan.
 
 use crate::model::Effect;
 
 /// ID efek yang ditafsirkan renderer tahap ini.
-pub const INTERPRETED_EFFECT_IDS: [&str; 12] = [
+pub const INTERPRETED_EFFECT_IDS: [&str; 21] = [
     "com.alightcreative.effects.tile",
     "com.alightcreative.effects.oscillate3",
     "com.alightcreative.effects.exposure",
@@ -26,6 +29,15 @@ pub const INTERPRETED_EFFECT_IDS: [&str; 12] = [
     "com.alightcreative.effects.spin",
     "com.alightcreative.effects.swirl4",
     "com.alightcreative.effects.warpblur",
+    "com.alightcreative.effects.motionblur",
+    "com.alightcreative.effects.motionblur2",
+    "com.alightcreative.effects.motionblur3",
+    "com.alightcreative.effects.gaussianblur",
+    "com.alightcreative.effects.circularripple2",
+    "com.alightcreative.fourcolorgradient",
+    "com.alightcreative.effects.wipe2",
+    "com.alightcreative.effects.pixelate2",
+    "com.alightcreative.effects.transform",
 ];
 
 pub fn is_interpreted(id: &str) -> bool {
@@ -408,6 +420,401 @@ impl WarpBlurParams {
     }
 }
 
+/// Parameter gaussianblur terhitung. Definisi resmi (bedah APK):
+/// strength bawaan 0,15, rentang 0 sampai 2, buffer downsample 2 untuk
+/// pass horizontal dan vertikal. PENDEKATAN: pemetaan strength ke sigma
+/// piksel belum terverifikasi terhadap shader aslinya; di sini sigma
+/// dianggap strength kali 5 persen sisi terpendek output, jadi strength
+/// 0,3 pada output 406x720 memberi sigma sekitar 6 piksel. Blur-nya
+/// sendiri pendekatan Gaussian baku tiga box blur di crate::render.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GaussianBlurParams {
+    pub strength: f64,
+}
+
+impl GaussianBlurParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        Self {
+            strength: effect.value_at("strength", progress, 0.15).clamp(0.0, 2.0),
+        }
+    }
+
+    /// Sigma blur dalam piksel output untuk sisi terpendek `min_dim`.
+    pub fn sigma(&self, min_dim: f64) -> f64 {
+        self.strength * 0.05 * min_dim
+    }
+}
+
+/// Parameter circularripple2 terhitung. Definisi resmi (bedah APK):
+/// centerPoint, frequency bawaan 20, strength bawaan 0,025 rentang
+/// -1..1, phase bawaan 0, radius bawaan 0,3 rentang 0..0,8, feather
+/// bawaan 0,1. PENDEKATAN: riak radial baku, geseran sepanjang arah
+/// radial sebesar strength kali sisi terpendek, berosilasi sinusoidal
+/// terhadap jarak dari pusat dengan frequency siklus per satuan jarak
+/// (jarak diukur dalam satuan sisi terpendek), memudar smoothstep di
+/// tepi radius selebar feather, dan phase dianggap siklus. Tanda
+/// geseran dan ruang koordinat persisnya belum terverifikasi.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CircularRippleParams {
+    pub center: [f64; 2],
+    pub frequency: f64,
+    pub radius: f64,
+    pub strength: f64,
+    pub phase: f64,
+    pub feather: f64,
+}
+
+impl CircularRippleParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        Self {
+            center: effect.values_at("centerPoint", progress, [0.5, 0.5]),
+            frequency: effect.value_at("frequency", progress, 20.0),
+            radius: effect.value_at("radius", progress, 0.3).max(0.0),
+            strength: effect.value_at("strength", progress, 0.025),
+            phase: effect.value_at("phase", progress, 0.0),
+            feather: effect.value_at("feather", progress, 0.1).max(1e-6),
+        }
+    }
+
+    /// Geseran sumber dalam piksel output pada titik output (x, y):
+    /// piksel tujuan menyampel dari titik ini dikurangi geseran.
+    /// Nol di pusat persis dan di luar radius plus feather.
+    pub fn displacement(&self, x: f64, y: f64, width: f64, height: f64) -> (f64, f64) {
+        if self.strength == 0.0 || width <= 0.0 || height <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let min_dim = width.min(height);
+        let dx = (x - self.center[0] * width) / min_dim;
+        let dy = (y - self.center[1] * height) / min_dim;
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist < 1e-9 || dist >= self.radius + self.feather {
+            return (0.0, 0.0);
+        }
+        let envelope_raw = ((self.radius + self.feather - dist) / self.feather).clamp(0.0, 1.0);
+        // Smoothstep baku sebagai pemudar tepi.
+        let envelope = envelope_raw * envelope_raw * (3.0 - 2.0 * envelope_raw);
+        let wave = (std::f64::consts::TAU * (self.frequency * dist - self.phase)).sin();
+        let magnitude = self.strength * min_dim * envelope * wave;
+        (dx / dist * magnitude, dy / dist * magnitude)
+    }
+}
+
+/// Warna properti efek format #aarrggbb atau #rrggbb menjadi
+/// (alpha 0..1, RGB 0..255). None bila formatnya tidak dikenal.
+fn parse_effect_color(raw: &str) -> Option<(f64, [f64; 3])> {
+    let hex = raw.trim().strip_prefix('#')?;
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    match hex.len() {
+        8 => Some((
+            ((value >> 24) & 0xff) as f64 / 255.0,
+            [
+                ((value >> 16) & 0xff) as f64,
+                ((value >> 8) & 0xff) as f64,
+                (value & 0xff) as f64,
+            ],
+        )),
+        6 => Some((
+            1.0,
+            [
+                ((value >> 16) & 0xff) as f64,
+                ((value >> 8) & 0xff) as f64,
+                (value & 0xff) as f64,
+            ],
+        )),
+        _ => None,
+    }
+}
+
+/// Parameter fourcolorgradient terhitung. Definisi resmi (bedah APK):
+/// empat warna dengan posisi offset1 (0,-500), offset2 (500,-500),
+/// offset3 (500,0), offset4 (0,0) sebagai bawaan, blend bawaan 1
+/// rentang 0,25..2, alpha bawaan 0,75, blendMode 0 normal, 1 multiply,
+/// 2 screen. PENDEKATAN: warna titik lokal layer (piksel preset dari
+/// tengah layer) adalah rata-rata berbobot jarak terbalik keempat
+/// posisi warna dengan pangkat 2 kali blend, lalu dicampur ke warna
+/// dasar layer sebesar alpha mengikuti blendMode. Ruang koordinat
+/// persis posisi warna belum terverifikasi.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FourColorGradientParams {
+    pub colors: [(f64, [f64; 3]); 4],
+    pub offsets: [[f64; 2]; 4],
+    pub blend: f64,
+    pub alpha: f64,
+    pub blend_mode: i32,
+}
+
+impl FourColorGradientParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        let color = |name: &str, default: &str| {
+            effect
+                .property(name)
+                .and_then(|p| p.raw_value.as_deref())
+                .and_then(parse_effect_color)
+                .unwrap_or_else(|| parse_effect_color(default).expect("warna bawaan valid"))
+        };
+        Self {
+            colors: [
+                color("color1", "#ffff0000"),
+                color("color2", "#ff00ff00"),
+                color("color3", "#ff0000ff"),
+                color("color4", "#ffff00ff"),
+            ],
+            offsets: [
+                effect.values_at("offset1", progress, [0.0, -500.0]),
+                effect.values_at("offset2", progress, [500.0, -500.0]),
+                effect.values_at("offset3", progress, [500.0, 0.0]),
+                effect.values_at("offset4", progress, [0.0, 0.0]),
+            ],
+            blend: effect.value_at("blend", progress, 1.0).clamp(0.25, 2.0),
+            alpha: effect.value_at("alpha", progress, 0.75).clamp(0.0, 1.0),
+            blend_mode: effect.value_at("blendMode", progress, 0.0).round() as i32,
+        }
+    }
+
+    /// Warna gradien murni pada titik lokal (lx, ly) piksel preset dari
+    /// tengah layer, sebelum dicampur ke warna dasar.
+    pub fn gradient_at(&self, lx: f64, ly: f64) -> [f64; 3] {
+        let power = 2.0 * self.blend;
+        let mut sum = [0.0; 3];
+        let mut weight_sum = 0.0;
+        for (index, (color_alpha, color)) in self.colors.iter().enumerate() {
+            let dx = lx - self.offsets[index][0];
+            let dy = ly - self.offsets[index][1];
+            let dist_sq = dx * dx + dy * dy;
+            if dist_sq < 1e-9 {
+                return *color;
+            }
+            let weight = color_alpha / dist_sq.powf(power / 2.0);
+            for c in 0..3 {
+                sum[c] += color[c] * weight;
+            }
+            weight_sum += weight;
+        }
+        if weight_sum <= 0.0 {
+            return [0.0; 3];
+        }
+        sum.map(|channel| channel / weight_sum)
+    }
+
+    /// Terapkan gradien ke warna dasar layer pada titik lokal:
+    /// blendMode menentukan campuran gradien melawan dasar (normal
+    /// mengganti, multiply mengalikan, screen mencerahkan), lalu
+    /// hasilnya dicampur ke dasar sebesar alpha.
+    pub fn apply(&self, base: [f64; 3], lx: f64, ly: f64) -> [f64; 3] {
+        let gradient = self.gradient_at(lx, ly);
+        let blended = match self.blend_mode {
+            1 => [
+                base[0] * gradient[0] / 255.0,
+                base[1] * gradient[1] / 255.0,
+                base[2] * gradient[2] / 255.0,
+            ],
+            2 => [
+                255.0 - (255.0 - base[0]) * (255.0 - gradient[0]) / 255.0,
+                255.0 - (255.0 - base[1]) * (255.0 - gradient[1]) / 255.0,
+                255.0 - (255.0 - base[2]) * (255.0 - gradient[2]) / 255.0,
+            ],
+            _ => gradient,
+        };
+        [
+            base[0] * (1.0 - self.alpha) + blended[0] * self.alpha,
+            base[1] * (1.0 - self.alpha) + blended[1] * self.alpha,
+            base[2] * (1.0 - self.alpha) + blended[2] * self.alpha,
+        ]
+    }
+}
+
+/// Parameter wipe2 terhitung. Definisi resmi (bedah APK): kategori
+/// matte, parameter start, end, angle, feather. Preset Pak Ko Di
+/// memakai lima layer media yang sama, masing-masing wipe2 angle 90,
+/// feather 0, dan pita start/end berurutan 0..0,2 sampai 0,8..1 yang
+/// mulai bergantian, jadi wipe ditafsirkan sebagai mask alpha pita:
+/// titik kanvas ternormalisasi diproyeksikan ke arah angle (0 derajat
+/// sumbu x, 90 derajat sumbu y ke bawah), dan alpha penuh hanya di
+/// antara start dan end, dengan feather melembutkan kedua tepi
+/// selebar feather memakai smoothstep. PENDEKATAN: tanda arah angle
+/// dan ruang koordinat persisnya (kanvas lawan layer) belum
+/// terverifikasi terhadap shader aslinya.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WipeParams {
+    pub start: f64,
+    pub end: f64,
+    pub angle_degrees: f64,
+    pub feather: f64,
+}
+
+impl WipeParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        Self {
+            start: effect.value_at("start", progress, 0.0),
+            end: effect.value_at("end", progress, 1.0),
+            angle_degrees: effect.value_at("angle", progress, 0.0),
+            feather: effect.value_at("feather", progress, 0.0).max(0.0),
+        }
+    }
+
+    /// Pengali alpha wipe pada titik output (x, y) dari kanvas
+    /// width x height: 1 di dalam pita start..end sepanjang arah
+    /// angle, 0 di luarnya, bertransisi smoothstep selebar feather.
+    pub fn alpha_at(&self, x: f64, y: f64, width: f64, height: f64) -> f64 {
+        if width <= 0.0 || height <= 0.0 {
+            return 0.0;
+        }
+        let radians = self.angle_degrees.to_radians();
+        let (sin, cos) = radians.sin_cos();
+        // Proyeksi titik ternormalisasi mengelilingi tengah ke arah
+        // angle, digeser supaya bentang kanvas kira-kira 0..1.
+        let u = 0.5 + (x / width - 0.5) * cos + (y / height - 0.5) * sin;
+        let edge = |value: f64, at: f64, rising: bool| -> f64 {
+            if self.feather <= 1e-9 {
+                let inside = if rising { value >= at } else { value <= at };
+                return if inside { 1.0 } else { 0.0 };
+            }
+            let t = if rising {
+                (value - (at - self.feather)) / (2.0 * self.feather)
+            } else {
+                ((at + self.feather) - value) / (2.0 * self.feather)
+            }
+            .clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        edge(u, self.start, true) * edge(u, self.end, false)
+    }
+}
+
+/// Parameter pixelate2 terhitung. Definisi resmi (bedah APK):
+/// kategori distort, parameter size, stretch, offset, angle,
+/// vignette, screenSpace, threshold, saturation. Preset Pak Ko Di
+/// memakai size 25, vignette 1, stretch 1,1, angle 0, screenSpace
+/// false, threshold 0, saturation 0 pada shape penyesuaian comp.
+/// PENDEKATAN: size dianggap sisi sel piksel preset, sel diregangkan
+/// stretch per sumbu, digeser offset, dan diputar angle mengelilingi
+/// tengah; warna sel adalah sampel titik tengah sel. vignette
+/// dianggap kekuatan campuran hasil pixelate 0..1 merata, threshold
+/// menjaga piksel lebih gelap dari ambang tetap asli, dan saturation
+/// menggeser kejenuhan sebesar faktor 1+saturation (0 netral).
+/// Semantik persis vignette, threshold, saturation, dan screenSpace
+/// belum terverifikasi.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PixelateParams {
+    pub size: f64,
+    pub stretch: [f64; 2],
+    pub offset: [f64; 2],
+    pub angle_degrees: f64,
+    pub vignette: f64,
+    pub screen_space: bool,
+    pub threshold: f64,
+    pub saturation: f64,
+}
+
+impl PixelateParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        Self {
+            size: effect.value_at("size", progress, 10.0).max(0.0),
+            stretch: effect.values_at("stretch", progress, [1.0, 1.0]),
+            offset: effect.values_at("offset", progress, [0.0, 0.0]),
+            angle_degrees: effect.value_at("angle", progress, 0.0),
+            vignette: effect.value_at("vignette", progress, 1.0).clamp(0.0, 1.0),
+            screen_space: effect.bool_at("screenSpace", false),
+            threshold: effect.value_at("threshold", progress, 0.0).clamp(0.0, 1.0),
+            saturation: effect.value_at("saturation", progress, 0.0),
+        }
+    }
+
+    /// Titik tengah sel pixelate untuk titik output (x, y): koordinat
+    /// diputar -angle mengelilingi tengah kanvas, dikuantisasi ke
+    /// kisi sel sebesar size piksel preset kali rasio output dan
+    /// stretch, digeser offset piksel preset, lalu diputar balik.
+    /// Mengembalikan titik sumber yang disampel untuk piksel tujuan.
+    pub fn cell_center(
+        &self,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        ratio_x: f64,
+        ratio_y: f64,
+    ) -> (f64, f64) {
+        let cell_x = (self.size * ratio_x * self.stretch[0].abs()).max(1.0);
+        let cell_y = (self.size * ratio_y * self.stretch[1].abs()).max(1.0);
+        let (cx, cy) = (width / 2.0, height / 2.0);
+        let radians = (-self.angle_degrees).to_radians();
+        let (sin, cos) = radians.sin_cos();
+        let (dx, dy) = (x - cx, y - cy);
+        let rx = cos * dx - sin * dy - self.offset[0] * ratio_x;
+        let ry = sin * dx + cos * dy - self.offset[1] * ratio_y;
+        let qx = (rx / cell_x).floor() * cell_x + cell_x / 2.0 + self.offset[0] * ratio_x;
+        let qy = (ry / cell_y).floor() * cell_y + cell_y / 2.0 + self.offset[1] * ratio_y;
+        let back = self.angle_degrees.to_radians();
+        let (bsin, bcos) = back.sin_cos();
+        (cx + bcos * qx - bsin * qy, cy + bsin * qx + bcos * qy)
+    }
+}
+
+/// Parameter transform terhitung. Definisi resmi (bedah APK):
+/// kategori transform, parameter scale, angle, offset, maskToLayer,
+/// alpha, fill, sample. Preset Pak Ko Di memakai scale berkeyframe
+/// 1 ke 1,7, angle 0, maskToLayer false, alpha 1, fill 0, sample 1
+/// pada shape penyesuaian comp, jadi efek ini men-zoom komposisi di
+/// bawahnya. PENDEKATAN: scale dan angle diterapkan mengelilingi
+/// tengah kanvas di atas transform layer, offset menggeser dalam
+/// piksel preset, alpha mengalikan alpha hasil, maskToLayer memotong
+/// hasil ke alpha elemen sebelum efek, sample 0 berarti sampel
+/// tetangga terdekat dan selain itu bilinear. Semantik fill belum
+/// jelas; di sini fill 0..1 mengisi wilayah di luar sumber dengan
+/// warna tepi terdekat sebesar fill, sisanya transparan.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TransformEffectParams {
+    pub scale: f64,
+    pub angle_degrees: f64,
+    pub offset: [f64; 2],
+    pub mask_to_layer: bool,
+    pub alpha: f64,
+    pub fill: f64,
+    pub sample: i32,
+}
+
+impl TransformEffectParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        Self {
+            scale: effect.value_at("scale", progress, 1.0),
+            angle_degrees: effect.value_at("angle", progress, 0.0),
+            offset: effect.values_at("offset", progress, [0.0, 0.0]),
+            mask_to_layer: effect.bool_at("maskToLayer", false),
+            alpha: effect.value_at("alpha", progress, 1.0).clamp(0.0, 1.0),
+            fill: effect.value_at("fill", progress, 0.0).clamp(0.0, 1.0),
+            sample: effect.value_at("sample", progress, 1.0).round() as i32,
+        }
+    }
+
+    /// Titik sumber untuk piksel tujuan (x, y): geser balik offset,
+    /// putar balik -angle mengelilingi tengah, lalu bagi scale,
+    /// supaya scale di atas 1 memperbesar gambar.
+    pub fn source_point(
+        &self,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        ratio_x: f64,
+        ratio_y: f64,
+    ) -> (f64, f64) {
+        let (cx, cy) = (width / 2.0, height / 2.0);
+        let dx = x - cx - self.offset[0] * ratio_x;
+        let dy = y - cy - self.offset[1] * ratio_y;
+        let radians = (-self.angle_degrees).to_radians();
+        let (sin, cos) = radians.sin_cos();
+        let scale = if self.scale.abs() < 1e-9 {
+            1.0
+        } else {
+            self.scale
+        };
+        (
+            cx + (cos * dx - sin * dy) / scale,
+            cy + (sin * dx + cos * dy) / scale,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,7 +906,7 @@ mod tests {
         for id in INTERPRETED_EFFECT_IDS {
             assert!(is_interpreted(id), "{id}");
         }
-        assert_eq!(INTERPRETED_EFFECT_IDS.len(), 12);
+        assert_eq!(INTERPRETED_EFFECT_IDS.len(), 21);
         assert!(!is_interpreted("com.alightcreative.effects.unknown"));
         assert_eq!(short_name("com.alightcreative.effects.tile"), "tile");
     }
@@ -626,5 +1033,205 @@ mod tests {
             ..params
         };
         assert_eq!(zero.offset(0.5, 0.75), (0.0, 0.0));
+    }
+
+    #[test]
+    fn gaussian_blur_strength_follows_keyframes() {
+        let effect = effect_from(
+            r#"<effect id="com.alightcreative.effects.gaussianblur" locallyApplied="false">
+                 <property name="strength" type="float">
+                   <kf t="0" v="0.3" /><kf t="1" v="0" />
+                 </property>
+               </effect>"#,
+        );
+        assert_eq!(GaussianBlurParams::from_effect(&effect, 0.0).strength, 0.3);
+        assert_eq!(GaussianBlurParams::from_effect(&effect, 1.0).strength, 0.0);
+        // Sigma pendekatan: 5 persen sisi terpendek kali strength.
+        let params = GaussianBlurParams { strength: 0.3 };
+        assert!((params.sigma(406.0) - 6.09).abs() < 1e-9);
+        assert_eq!(GaussianBlurParams { strength: 0.0 }.sigma(406.0), 0.0);
+    }
+
+    #[test]
+    fn circular_ripple_displaces_radially_inside_radius() {
+        let effect = effect_from(
+            r#"<effect id="com.alightcreative.effects.circularripple2" locallyApplied="false">
+                 <property name="frequency" type="float" value="8.5" />
+                 <property name="radius" type="float" value="0.8" />
+                 <property name="strength" type="float" value="0.025" />
+                 <property name="phase" type="float" value="0" />
+                 <property name="feather" type="float" value="0.1" />
+               </effect>"#,
+        );
+        let params = CircularRippleParams::from_effect(&effect, 0.0);
+        assert_eq!(params.center, [0.5, 0.5]);
+        // Pusat persis dan jauh di luar radius plus feather tidak bergeser.
+        assert_eq!(params.displacement(203.0, 360.0, 406.0, 720.0), (0.0, 0.0));
+        assert_eq!(params.displacement(0.0, 0.0, 406.0, 720.0), (0.0, 0.0));
+        // Titik di dalam radius bergeser radial, besarnya tidak melebihi
+        // strength kali sisi terpendek.
+        let (dx, dy) = params.displacement(203.0, 260.0, 406.0, 720.0);
+        assert_eq!(dx, 0.0, "di sumbu vertikal pusat geseran horizontal nol");
+        assert!(dy != 0.0 && dy.abs() <= 0.025 * 406.0, "dy {dy}");
+        // Strength nol mematikan riak.
+        let off = CircularRippleParams {
+            strength: 0.0,
+            ..params
+        };
+        assert_eq!(off.displacement(203.0, 260.0, 406.0, 720.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn four_color_gradient_mixes_corner_colors() {
+        // Nilai persis preset Pak Ko Di: hitam, putih, hitam, putih,
+        // offset bawaan, blend 0,496, alpha 0,95, blendMode normal.
+        let effect = effect_from(
+            r##"<effect id="com.alightcreative.fourcolorgradient" locallyApplied="false">
+                 <property name="color1" type="color" value="#ff000000" />
+                 <property name="offset1" type="vec2" value="0,-500" />
+                 <property name="color2" type="color" value="#ffffffff" />
+                 <property name="offset2" type="vec2" value="500,-500" />
+                 <property name="color3" type="color" value="#ff000000" />
+                 <property name="offset3" type="vec2" value="500,0" />
+                 <property name="color4" type="color" value="#ffffffff" />
+                 <property name="blend" type="float" value="0.496" />
+                 <property name="alpha" type="float" value="0.95" />
+                 <property name="blendMode" type="int" value="0" />
+               </effect>"##,
+        );
+        let params = FourColorGradientParams::from_effect(&effect, 0.0);
+        // offset4 tidak tertulis memakai bawaan resmi (0,0).
+        assert_eq!(params.offsets[3], [0.0, 0.0]);
+        // Di posisi warna4 gradien murni putih, dicampur alpha 0,95 ke
+        // dasar hitam menghasilkan hampir putih, ekor tidak hitam.
+        let center = params.apply([0.0, 0.0, 0.0], 0.0, 0.0);
+        assert!((center[0] - 242.25).abs() < 1e-9, "{center:?}");
+        // Di posisi warna1 gradien murni hitam.
+        assert_eq!(params.gradient_at(0.0, -500.0), [0.0, 0.0, 0.0]);
+        // Multiply dengan gradien putih mempertahankan dasar.
+        let multiply = FourColorGradientParams {
+            blend_mode: 1,
+            alpha: 1.0,
+            ..params
+        };
+        assert_eq!(
+            multiply.apply([100.0, 50.0, 0.0], 0.0, 0.0),
+            [100.0, 50.0, 0.0]
+        );
+    }
+    #[test]
+    fn wipe_band_masks_along_angle() {
+        // Pita pertama preset Pak Ko Di: angle 90, start 0, end 0,2,
+        // feather 0, jadi seperlima atas kanvas terlihat, sisanya tidak.
+        let effect = effect_from(
+            r#"<effect id="com.alightcreative.effects.wipe2" locallyApplied="false">
+                 <property name="angle" type="float" value="90" />
+                 <property name="start" type="float" value="0" />
+                 <property name="end" type="float" value="0.2" />
+                 <property name="feather" type="float" value="0" />
+               </effect>"#,
+        );
+        let params = WipeParams::from_effect(&effect, 0.0);
+        assert_eq!(params.alpha_at(203.0, 36.0, 406.0, 720.0), 1.0);
+        assert_eq!(params.alpha_at(203.0, 360.0, 406.0, 720.0), 0.0);
+        // Pita tengah 0,4..0,6 hanya terlihat di tengah vertikal.
+        let middle = WipeParams {
+            start: 0.4,
+            end: 0.6,
+            ..params
+        };
+        assert_eq!(middle.alpha_at(203.0, 360.0, 406.0, 720.0), 1.0);
+        assert_eq!(middle.alpha_at(203.0, 36.0, 406.0, 720.0), 0.0);
+        // Feather melembutkan tepi: di batas pita alpha sekitar setengah.
+        let soft = WipeParams {
+            feather: 0.1,
+            ..params
+        };
+        let at_edge = soft.alpha_at(203.0, 144.0, 406.0, 720.0);
+        assert!((at_edge - 0.5).abs() < 0.02, "{at_edge}");
+        // Angle 0 membuat pita vertikal sepanjang sumbu x.
+        let horizontal = WipeParams {
+            angle_degrees: 0.0,
+            ..params
+        };
+        assert_eq!(horizontal.alpha_at(20.0, 360.0, 406.0, 720.0), 1.0);
+        assert_eq!(horizontal.alpha_at(203.0, 360.0, 406.0, 720.0), 0.0);
+    }
+
+    #[test]
+    fn pixelate_quantizes_to_cell_centers() {
+        // Nilai preset Pak Ko Di: size 25 piksel preset, vignette 1,
+        // stretch 1,1, sisanya netral.
+        let effect = effect_from(
+            r#"<effect id="com.alightcreative.effects.pixelate2" locallyApplied="false">
+                 <property name="size" type="float" value="25" />
+                 <property name="vignette" type="float" value="1" />
+                 <property name="stretch" type="vec2" value="1,1" />
+                 <property name="angle" type="float" value="0" />
+                 <property name="screenSpace" type="bool" value="false" />
+                 <property name="threshold" type="float" value="0" />
+                 <property name="saturation" type="float" value="0" />
+               </effect>"#,
+        );
+        let params = PixelateParams::from_effect(&effect, 0.0);
+        // Rasio output 406/720: sel sekitar 14,1 piksel. Dua piksel
+        // berdekatan dalam sel yang sama menyampel titik yang sama.
+        let ratio = 406.0 / 720.0;
+        let a = params.cell_center(100.0, 100.0, 406.0, 720.0, ratio, ratio);
+        let b = params.cell_center(104.0, 103.0, 406.0, 720.0, ratio, ratio);
+        assert_eq!(a, b);
+        // Piksel jauh menyampel sel lain, dan titik tengah sel berjarak
+        // tidak lebih dari setengah sel dari piksel tujuan.
+        let c = params.cell_center(200.0, 100.0, 406.0, 720.0, ratio, ratio);
+        assert_ne!(a, c);
+        assert!((a.0 - 100.0).abs() <= 25.0 * ratio / 2.0 + 1e-9);
+        // Stretch 2 menggandakan lebar sel.
+        let wide = PixelateParams {
+            stretch: [2.0, 1.0],
+            ..params
+        };
+        let d = wide.cell_center(100.0, 100.0, 406.0, 720.0, ratio, ratio);
+        let e = wide.cell_center(115.0, 100.0, 406.0, 720.0, ratio, ratio);
+        assert_eq!(d.0, e.0);
+    }
+
+    #[test]
+    fn transform_effect_scales_around_center() {
+        // Scale berkeyframe preset Pak Ko Di: 1 ke 1,7.
+        let effect = effect_from(
+            r#"<effect id="com.alightcreative.effects.transform" locallyApplied="false">
+                 <property name="scale" type="float">
+                   <kf t="0" v="1" /><kf t="1" v="1.7" />
+                 </property>
+                 <property name="angle" type="float" value="0" />
+                 <property name="maskToLayer" type="bool" value="false" />
+                 <property name="alpha" type="float" value="1" />
+                 <property name="fill" type="float" value="0" />
+                 <property name="sample" type="int" value="1" />
+               </effect>"#,
+        );
+        assert_eq!(TransformEffectParams::from_effect(&effect, 0.0).scale, 1.0);
+        let params = TransformEffectParams::from_effect(&effect, 1.0);
+        assert!((params.scale - 1.7).abs() < 1e-9);
+        // Tengah tetap, titik 170 piksel dari tengah menyampel 100
+        // piksel dari tengah: gambar membesar 1,7 kali.
+        assert_eq!(
+            params.source_point(203.0, 360.0, 406.0, 720.0, 0.5, 0.5),
+            (203.0, 360.0)
+        );
+        let (sx, sy) = params.source_point(373.0, 360.0, 406.0, 720.0, 0.5, 0.5);
+        assert!(
+            (sx - 303.0).abs() < 1e-9 && (sy - 360.0).abs() < 1e-9,
+            "{sx} {sy}"
+        );
+        // Offset menggeser gambar: titik tujuan di tengah menyampel
+        // berlawanan arah offset.
+        let shifted = TransformEffectParams {
+            scale: 1.0,
+            offset: [20.0, 0.0],
+            ..params
+        };
+        let (sx, _) = shifted.source_point(203.0, 360.0, 406.0, 720.0, 0.5, 0.5);
+        assert!((sx - 193.0).abs() < 1e-9, "{sx}");
     }
 }
