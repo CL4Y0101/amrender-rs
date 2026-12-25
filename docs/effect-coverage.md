@@ -79,3 +79,13 @@ terhadap web runtime saja; bukan klaim seluruh preset atau seluruh engine setara
 - **Pendekatan**: implementasi clean-room masuk akal, rumus asli belum terbukti.
 - **Belum ditafsirkan**: renderer harus melaporkan ID; tidak boleh diam-diam
   menganggapnya berhasil.
+
+## Pembaruan 25 Desember 2026
+
+Gelombang efek berikutnya menambah 34 tipe (glow, inner-glow, darkglow,
+chromaticzoomblur, chromaticvortexblur, vortexblur, rgbsep, boxblur family,
+vignette, brightcont family, coloradj, invert, posterize, blink family,
+flicker family, dan alias versi lama), sehingga total terinterpretasi
+70 dari 315. Beberapa ID pada tabel gap corpus di atas (rgbsep, blink2,
+vignette, brightcont2, turbulentdisplace) kini terinterpretasi sebagai
+pendekatan; skala parameternya belum terkalibrasi terhadap frame referensi.

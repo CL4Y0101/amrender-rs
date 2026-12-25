@@ -17,7 +17,7 @@
 use crate::model::Effect;
 
 /// ID efek yang ditafsirkan renderer tahap ini.
-pub const INTERPRETED_EFFECT_IDS: [&str; 36] = [
+pub const INTERPRETED_EFFECT_IDS: [&str; 70] = [
     "com.alightcreative.effects.tile",
     "com.alightcreative.effects.oscillate3",
     "com.alightcreative.effects.exposure",
@@ -54,6 +54,40 @@ pub const INTERPRETED_EFFECT_IDS: [&str; 36] = [
     "com.alightcreative.effects.sharpen",
     "com.alightcreative.effects.mirror",
     "com.alightcreative.effects.dblur",
+    "com.alightcreative.glow",
+    "com.alightcreative.inner-glow",
+    "com.alightcreative.effects.darkglow",
+    "com.alightcreative.effects.chromaticzoomblur",
+    "com.alightcreative.effects.chromaticvortexblur",
+    "com.alightcreative.effects.vortexblur",
+    "com.alightcreative.effects.zoomblur",
+    "com.alightcreative.effects.zoomblur2",
+    "com.alightcreative.effects.lensblur",
+    "com.alightcreative.effects.boxblur",
+    "com.alightcreative.effects.boxblur2",
+    "com.alightcreative.effects.boxblur3",
+    "com.alightcreative.effects.fastboxblur",
+    "com.alightcreative.effects.rgbsep",
+    "com.alightcreative.effects.vignette",
+    "com.alightcreative.effects.brightcont",
+    "com.alightcreative.effects.brightcont2",
+    "com.alightcreative.effects.coloradj",
+    "com.alightcreative.effects.invert",
+    "com.alightcreative.effects.posterize",
+    "com.alightcreative.effects.blink",
+    "com.alightcreative.effects.blink2",
+    "com.alightcreative.effects.flicker",
+    "com.alightcreative.effects.flicker2",
+    "com.alightcreative.effects.oscillate2",
+    "com.alightcreative.effects.shake",
+    "com.alightcreative.effects.swirl",
+    "com.alightcreative.effects.swirl2",
+    "com.alightcreative.effects.swirl3",
+    "com.alightcreative.effects.wavewarp",
+    "com.alightcreative.effects.wipe",
+    "com.alightcreative.effects.turbulentdisplace",
+    "com.alightcreative.effects.turbulentdisplace2",
+    "com.alightcreative.effects.turbulentdisplace3",
 ];
 
 pub fn is_interpreted(id: &str) -> bool {
@@ -299,7 +333,7 @@ pub fn lift_lut(fill: f64) -> [f64; 256] {
 /// `seed` menggeser fase. `evolution` dan `zshake` belum ditafsirkan.
 pub fn shake_offset(effect: &Effect, progress: f64, elapsed_seconds: f64) -> (f64, f64) {
     let mag = effect.value_at("mag", progress, 0.0);
-    let freq = effect.value_at("freq", progress, 0.0);
+    let freq = effect.value_at("freq", progress, effect.value_at("speed", progress, 0.0));
     let seed = effect.value_at("seed", progress, 0.0);
     let angle = effect.value_at("angle", progress, 0.0).to_radians();
     let slack = effect.value_at("slack", progress, 0.0).clamp(0.0, 1.0);
@@ -1152,6 +1186,349 @@ pub fn swing_degrees(effect: &Effect, progress: f64, elapsed_seconds: f64) -> f6
     mid + amp * wave
 }
 
+/// Gelombang efek 25 Desember 2026: keluarga yang paling sering
+/// muncul di preset JJ dan edit foto di luar inventaris dua preset
+/// nyata yang sudah tertafsirkan penuh, yaitu glow, chromatic,
+/// box blur, vignette, penyesuaian warna, blink/flicker, plus alias
+/// versi lama yang parameternya sama dengan versi yang sudah ada
+/// (zoomblur, lensblur, wipe, swirl, oscillate2, shake,
+/// turbulentdisplace). Semantiknya pendekatan orisinal dari nama
+/// dan parameter definisi resmi di lampiran laporan APK, bukan
+/// salinan shader; skala parameter yang belum terverifikasi
+/// dicatat per struct di docs/format-notes.md.
+
+/// Penyesuaian warna brightcont, brightcont2, dan coloradj.
+/// Parameter definisi resmi: brightness, contrast, dan untuk
+/// coloradj juga saturation, vib, hue. PENDEKATAN: brightness
+/// geseran aditif ternormalisasi, contrast pengali jarak dari
+/// abu tengah sebesar 1+contrast, lalu saturation/vibrance dan
+/// hue memakai rumus yang sama dengan satvib dan hueshift.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorAdjustParams {
+    pub brightness: f64,
+    pub contrast: f64,
+    pub saturation: f64,
+    pub vibrance: f64,
+    pub hue: f64,
+}
+
+impl ColorAdjustParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        Self {
+            brightness: effect.value_at("brightness", progress, 0.0),
+            contrast: effect.value_at("contrast", progress, 0.0),
+            saturation: effect.value_at("saturation", progress, 0.0),
+            vibrance: effect.value_at("vib", progress, 1.0),
+            hue: effect.value_at("hue", progress, 0.0),
+        }
+    }
+
+    pub fn apply(&self, color: [f64; 3]) -> [f64; 3] {
+        let adjusted = color.map(|channel| {
+            (((channel / 255.0 - 0.5) * (1.0 + self.contrast) + 0.5 + self.brightness)
+                .clamp(0.0, 1.0))
+                * 255.0
+        });
+        let saturated = saturation_vibrance(adjusted, self.saturation, self.vibrance);
+        if self.hue == 0.0 {
+            saturated
+        } else {
+            hue_shift(saturated, self.hue)
+        }
+    }
+}
+
+/// Invert per kanal dari parameter invertRed, invertGreen,
+/// invertBlue definisi resmi.
+pub fn invert_color(effect: &Effect, color: [f64; 3]) -> [f64; 3] {
+    let flags = [
+        effect.bool_at("invertRed", true),
+        effect.bool_at("invertGreen", true),
+        effect.bool_at("invertBlue", true),
+    ];
+    std::array::from_fn(|c| if flags[c] { 255.0 - color[c] } else { color[c] })
+}
+
+/// Posterize: kuantisasi tiap kanal ke stepCount tingkat,
+/// offset menggeser fase kuantisasi. PENDEKATAN skala offset.
+pub fn posterize_color(effect: &Effect, progress: f64, color: [f64; 3]) -> [f64; 3] {
+    let steps = effect
+        .value_at("stepCount", progress, 4.0)
+        .round()
+        .clamp(2.0, 64.0);
+    let offset = effect.value_at("offset", progress, 0.0);
+    color.map(|channel| {
+        let normalized = (channel / 255.0 + offset).clamp(0.0, 1.0);
+        ((normalized * (steps - 1.0)).round() / (steps - 1.0) * 255.0).clamp(0.0, 255.0)
+    })
+}
+
+/// Alpha blink dan blink2: gelombang kotak freq siklus per detik,
+/// menyala paruh pertama tiap siklus. PENDEKATAN duty cycle dan
+/// fase awal belum terverifikasi.
+pub fn blink_alpha(effect: &Effect, progress: f64, elapsed_seconds: f64) -> f64 {
+    let freq = effect.value_at("freq", progress, 1.0);
+    if freq <= 0.0 {
+        return 1.0;
+    }
+    if (elapsed_seconds.max(0.0) * freq).rem_euclid(1.0) < 0.5 {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// Alpha flicker dan flicker2: derau deterministik per langkah
+/// freq dari seed, kedalaman mag. Parameter basis belum
+/// ditafsirkan. PENDEKATAN bentuk derau.
+pub fn flicker_alpha(effect: &Effect, progress: f64, elapsed_seconds: f64) -> f64 {
+    let freq = effect.value_at("freq", progress, 10.0);
+    let mag = effect.value_at("mag", progress, 0.5).clamp(0.0, 1.0);
+    let seed = effect.value_at("seed", progress, 0.0);
+    if freq <= 0.0 || mag <= 0.0 {
+        return 1.0;
+    }
+    let step = (elapsed_seconds.max(0.0) * freq).floor() + seed * 101.0;
+    // Hash integer deterministik ke 0..1, orisinal.
+    let mut hash = (step as i64).wrapping_mul(2_654_435_761) as u64;
+    hash ^= hash >> 13;
+    hash = hash.wrapping_mul(0x5bd1_e995);
+    hash ^= hash >> 15;
+    let noise = (hash % 10_000) as f64 / 10_000.0;
+    (1.0 - mag * noise).clamp(0.0, 1.0)
+}
+
+/// Parameter glow dan inner-glow definisi resmi: radius, alpha,
+/// hardness, color, blendMode, quality. PENDEKATAN: radius
+/// dianggap fraksi diagonal output bila di bawah 2, selain itu
+/// piksel preset; hardness mempertajam kurva alpha blur.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlowParams {
+    pub radius: f64,
+    pub alpha: f64,
+    pub hardness: f64,
+    pub color: [f64; 3],
+    pub blend_mode: i32,
+}
+
+impl GlowParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        let color = effect
+            .property("color")
+            .and_then(|p| p.raw_value.as_deref())
+            .and_then(parse_effect_color)
+            .map(|(_, rgb)| rgb)
+            .unwrap_or([255.0, 255.0, 255.0]);
+        Self {
+            radius: effect.value_at("radius", progress, 0.1).max(0.0),
+            alpha: effect.value_at("alpha", progress, 1.0).clamp(0.0, 1.0),
+            hardness: effect.value_at("hardness", progress, 0.0).clamp(0.0, 1.0),
+            color,
+            blend_mode: effect.value_at("blendMode", progress, 0.0).round() as i32,
+        }
+    }
+
+    /// Sigma blur glow dalam piksel output.
+    pub fn sigma(&self, width: f64, height: f64, ratio: f64) -> f64 {
+        if self.radius < 2.0 {
+            self.radius * (width * width + height * height).sqrt() * 0.25
+        } else {
+            self.radius * ratio
+        }
+    }
+}
+
+/// Parameter darkglow definisi resmi: strength, threshold, color,
+/// blend, alpha, hblur, vblur. PENDEKATAN: wilayah gelap di bawah
+/// threshold memancarkan warna glow terblur sebesar strength.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DarkGlowParams {
+    pub strength: f64,
+    pub threshold: f64,
+    pub color: [f64; 3],
+    pub alpha: f64,
+}
+
+impl DarkGlowParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        let color = effect
+            .property("color")
+            .and_then(|p| p.raw_value.as_deref())
+            .and_then(parse_effect_color)
+            .map(|(_, rgb)| rgb)
+            .unwrap_or([0.0, 0.0, 0.0]);
+        Self {
+            strength: effect.value_at("strength", progress, 0.5).max(0.0),
+            threshold: effect.value_at("threshold", progress, 0.5).clamp(0.0, 1.0),
+            color,
+            alpha: effect.value_at("alpha", progress, 1.0).clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// Parameter rgbsep definisi resmi: strength, angle,
+/// centerChannel, mode. PENDEKATAN: strength dianggap piksel
+/// preset bila di atas 1, fraksi lebar output bila di bawahnya;
+/// kanal merah dan biru digeser berlawanan sepanjang angle,
+/// hijau tetap di tengah.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RgbSepParams {
+    pub strength: f64,
+    pub angle_degrees: f64,
+}
+
+impl RgbSepParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        Self {
+            strength: effect.value_at("strength", progress, 0.0),
+            angle_degrees: effect.value_at("angle", progress, 0.0),
+        }
+    }
+
+    /// Geseran kanal dalam piksel output.
+    pub fn offset(&self, width: f64, ratio_x: f64) -> (f64, f64) {
+        let distance = if self.strength.abs() > 1.0 {
+            self.strength * ratio_x
+        } else {
+            self.strength * width
+        }
+        .clamp(-64.0, 64.0);
+        let radians = self.angle_degrees.to_radians();
+        (distance * radians.cos(), distance * radians.sin())
+    }
+}
+
+/// Parameter vignette definisi resmi: scale, roundness, feather,
+/// strength, tint, overlaycolor, punchout. PENDEKATAN geometri:
+/// jarak elips ternormalisasi dari tengah, faktor smoothstep
+/// antara scale dan scale+feather, roundness mencampur jarak
+/// elips dengan jarak kotak.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VignetteParams {
+    pub scale: f64,
+    pub roundness: f64,
+    pub feather: f64,
+    pub strength: f64,
+    pub color: [f64; 3],
+    pub punchout: bool,
+}
+
+impl VignetteParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        let color = ["overlaycolor", "tint", "color"]
+            .iter()
+            .find_map(|name| {
+                effect
+                    .property(name)
+                    .and_then(|p| p.raw_value.as_deref())
+                    .and_then(parse_effect_color)
+                    .map(|(_, rgb)| rgb)
+            })
+            .unwrap_or([0.0, 0.0, 0.0]);
+        Self {
+            scale: effect.value_at("scale", progress, 0.7).max(0.0),
+            roundness: effect.value_at("roundness", progress, 1.0).clamp(0.0, 1.0),
+            feather: effect.value_at("feather", progress, 0.4).max(0.01),
+            strength: effect.value_at("strength", progress, 1.0).clamp(0.0, 1.0),
+            color,
+            punchout: effect.bool_at("punchout", false),
+        }
+    }
+
+    /// Faktor vignette 0 di tengah sampai strength di tepi untuk
+    /// titik ternormalisasi (u, v) 0..1.
+    pub fn factor(&self, u: f64, v: f64) -> f64 {
+        let dx = (u - 0.5) * 2.0;
+        let dy = (v - 0.5) * 2.0;
+        let ellipse = (dx * dx + dy * dy).sqrt() / std::f64::consts::SQRT_2;
+        let box_dist = dx.abs().max(dy.abs());
+        let dist = ellipse * self.roundness + box_dist * (1.0 - self.roundness);
+        let t = ((dist - self.scale) / self.feather).clamp(0.0, 1.0);
+        self.strength * t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// Parameter boxblur keluarga definisi resmi: hblur, strength,
+/// iter. PENDEKATAN: strength fraksi diagonal output bila di
+/// bawah 2, selain itu piksel preset; hblur membatasi blur ke
+/// sumbu horizontal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoxBlurParams {
+    pub horizontal_only: bool,
+    pub strength: f64,
+    pub iterations: usize,
+}
+
+impl BoxBlurParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        Self {
+            horizontal_only: effect.bool_at("hblur", false),
+            strength: effect.value_at("strength", progress, 0.1).max(0.0),
+            iterations: effect
+                .value_at("iter", progress, 1.0)
+                .round()
+                .clamp(1.0, 8.0) as usize,
+        }
+    }
+
+    pub fn radius(&self, width: f64, height: f64, ratio: f64) -> usize {
+        let px = if self.strength < 2.0 {
+            self.strength * (width * width + height * height).sqrt() * 0.25
+        } else {
+            self.strength * ratio
+        };
+        (px.round() as usize).clamp(0, 64)
+    }
+}
+
+/// Parameter vortexblur dan chromaticvortexblur definisi resmi:
+/// centerPoint, strength, radius, dan untuk chromatic juga
+/// colorAberration, centerChannel, mode. PENDEKATAN: putaran
+/// sampel mengelilingi tengah sebesar strength putaran di
+/// tengah, meluruh ke nol pada radius ternormalisasi.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VortexBlurParams {
+    pub center: [f64; 2],
+    pub strength: f64,
+    pub radius: f64,
+    pub aberration: f64,
+}
+
+impl VortexBlurParams {
+    pub fn from_effect(effect: &Effect, progress: f64) -> Self {
+        Self {
+            center: effect.values_at("centerPoint", progress, [0.5, 0.5]),
+            strength: effect.value_at("strength", progress, 0.1),
+            radius: effect.value_at("radius", progress, 0.5).max(0.01),
+            aberration: effect.value_at("colorAberration", progress, 0.0),
+        }
+    }
+}
+
+/// Wavewarp versi lama (xspace, xamp, yspace, yamp, phase)
+/// dipetakan ke gelombang tunggal wavewarp2 memakai sumbu
+/// dominan. PENDEKATAN pemetaan sumbu.
+pub fn legacy_wavewarp_params(effect: &Effect, progress: f64) -> WavewarpParams {
+    let xamp = effect.value_at("xamp", progress, 0.0);
+    let yamp = effect.value_at("yamp", progress, 0.0);
+    let (spacing, magnitude, a1) = if xamp.abs() >= yamp.abs() {
+        (effect.value_at("xspace", progress, 20.0), xamp, 0.0)
+    } else {
+        (effect.value_at("yspace", progress, 20.0), yamp, 90.0)
+    };
+    WavewarpParams {
+        phase: effect.value_at("phase", progress, 0.0),
+        a1_degrees: a1,
+        a2_degrees: a1 + 90.0,
+        spacing,
+        magnitude,
+        damping: 0.0,
+        damping_space: 0.0,
+        damping_origin: 0.5,
+        screen_space: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1243,7 +1620,7 @@ mod tests {
         for id in INTERPRETED_EFFECT_IDS {
             assert!(is_interpreted(id), "{id}");
         }
-        assert_eq!(INTERPRETED_EFFECT_IDS.len(), 36);
+        assert_eq!(INTERPRETED_EFFECT_IDS.len(), 70);
         assert!(!is_interpreted("com.alightcreative.effects.unknown"));
         assert_eq!(short_name("com.alightcreative.effects.tile"), "tile");
     }
@@ -1770,5 +2147,98 @@ mod tests {
         // Phase seperempat siklus segitiga mulai di puncak a2.
         assert!((swing_degrees(&shifted, 0.0, 0.0) - 30.0).abs() < 1e-9);
         assert!((swing_degrees(&shifted, 0.0, 0.5) - 10.0).abs() < 1e-9);
+    }
+    #[test]
+    fn color_adjust_invert_posterize_follow_parameters() {
+        let effect = effect_from(
+            r#"<effect id="com.alightcreative.effects.coloradj" locallyApplied="false">
+                 <property name="brightness" type="float" value="0.1" />
+                 <property name="contrast" type="float" value="0" />
+                 <property name="saturation" type="float" value="0" />
+                 <property name="vib" type="float" value="1" />
+                 <property name="hue" type="float" value="0" />
+               </effect>"#,
+        );
+        let params = ColorAdjustParams::from_effect(&effect, 0.0);
+        let brighter = params.apply([100.0, 100.0, 100.0]);
+        assert!((brighter[0] - 125.5).abs() < 1.0, "{brighter:?}");
+        let invert = effect_from(
+            r#"<effect id="com.alightcreative.effects.invert" locallyApplied="false">
+                 <property name="invertRed" type="bool" value="true" />
+                 <property name="invertGreen" type="bool" value="false" />
+                 <property name="invertBlue" type="bool" value="true" />
+               </effect>"#,
+        );
+        assert_eq!(
+            invert_color(&invert, [10.0, 20.0, 30.0]),
+            [245.0, 20.0, 225.0]
+        );
+        let posterize = effect_from(
+            r#"<effect id="com.alightcreative.effects.posterize" locallyApplied="false">
+                 <property name="stepCount" type="float" value="2" />
+                 <property name="offset" type="float" value="0" />
+               </effect>"#,
+        );
+        assert_eq!(
+            posterize_color(&posterize, 0.0, [40.0, 200.0, 128.0]),
+            [0.0, 255.0, 255.0]
+        );
+    }
+
+    #[test]
+    fn blink_and_flicker_alpha_are_deterministic() {
+        let blink = effect_from(
+            r#"<effect id="com.alightcreative.effects.blink2" locallyApplied="false">
+                 <property name="freq" type="float" value="2" />
+               </effect>"#,
+        );
+        assert_eq!(blink_alpha(&blink, 0.0, 0.1), 1.0);
+        assert_eq!(blink_alpha(&blink, 0.0, 0.3), 0.0);
+        assert_eq!(blink_alpha(&blink, 0.0, 0.6), 1.0);
+        let flicker = effect_from(
+            r#"<effect id="com.alightcreative.effects.flicker2" locallyApplied="false">
+                 <property name="freq" type="float" value="10" />
+                 <property name="mag" type="float" value="0.8" />
+                 <property name="seed" type="float" value="3" />
+               </effect>"#,
+        );
+        let first = flicker_alpha(&flicker, 0.0, 0.55);
+        assert_eq!(first, flicker_alpha(&flicker, 0.0, 0.59));
+        assert!((0.2..=1.0).contains(&first), "{first}");
+    }
+
+    #[test]
+    fn glow_rgbsep_vignette_boxblur_params_parse() {
+        let glow = effect_from(
+            r##"<effect id="com.alightcreative.glow" locallyApplied="false">
+                 <property name="radius" type="float" value="0.2" />
+                 <property name="alpha" type="float" value="0.8" />
+                 <property name="color" type="color" value="#ffff0000" />
+               </effect>"##,
+        );
+        let params = GlowParams::from_effect(&glow, 0.0);
+        assert_eq!(params.color, [255.0, 0.0, 0.0]);
+        assert!(params.sigma(720.0, 1280.0, 1.0) > 1.0);
+        let sep = RgbSepParams {
+            strength: 10.0,
+            angle_degrees: 0.0,
+        };
+        assert_eq!(sep.offset(720.0, 0.5), (5.0, 0.0));
+        let vignette = VignetteParams {
+            scale: 0.5,
+            roundness: 1.0,
+            feather: 0.5,
+            strength: 1.0,
+            color: [0.0; 3],
+            punchout: false,
+        };
+        assert_eq!(vignette.factor(0.5, 0.5), 0.0);
+        assert!(vignette.factor(0.0, 0.0) > 0.5);
+        let boxblur = BoxBlurParams {
+            horizontal_only: false,
+            strength: 0.1,
+            iterations: 2,
+        };
+        assert!(boxblur.radius(720.0, 1280.0, 1.0) > 0);
     }
 }

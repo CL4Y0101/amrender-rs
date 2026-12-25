@@ -49,7 +49,7 @@ Rendering model:
 - Keyframed location, scale, rotation, and opacity, interpolated with the original Alight Motion easing formulas: linear, cubicBezier, elastic, elasticStep, bounce, cyclic, step, random, and reversed, including older XML name variants. Easing attaches to the keyframe at the end of a segment, matching the app.
 - Color shapes, gradients, and text with border and shadow, including text clip masks.
 - All 29 official blending modes parsed, with the app's pass order: backing layer for non-normal blending, clipping masks, and effected low-opacity elements; effects run inside the backing layer; element opacity applies after effects; the result blends against the composition below.
-- 36 effect types interpreted from real preset inventories, including tile, oscillate and oscillate3, exposure, motion blur (versions 1 to 4), gaussianblur, circularripple2, wavewarp2, pixelate2, transform, wipe2, lumakey (versions 1 to 3), swing, fourcolorgradient, flip3, shake2, spin, swirl4, warpblur, fade, lift, randomdisplace, hueshift, satvib, solidcolor, zoomblur3, lensblur2, sharpen, mirror, and dblur. Negative layer start times are supported. Hidden effects are skipped, as in the app. Effects that are not yet interpreted are reported in the render output, never silently ignored.
+- 70 effect types interpreted, including tile, oscillate (versions 1 to 3), exposure, motion blur (versions 1 to 4), gaussianblur, boxblur family, circularripple2, wavewarp and wavewarp2, pixelate2, transform, wipe and wipe2, lumakey (versions 1 to 3), swing, fourcolorgradient, flip3, shake and shake2, spin, swirl (versions 1 to 4), warpblur, turbulentdisplace (versions 1 to 3), fade, blink, flicker, lift, randomdisplace, hueshift, satvib, coloradj, brightcont, invert, posterize, solidcolor, zoomblur (versions 1 to 3), chromaticzoomblur, vortexblur, chromaticvortexblur, lensblur and lensblur2, glow, inner-glow, darkglow, rgbsep, vignette, sharpen, mirror, and dblur. Negative layer start times are supported. Hidden effects are skipped, as in the app. Effects that are not yet interpreted are reported in the render output, never silently ignored.
 - Parallel frame rendering: thread count follows machine parallelism, capped at 8, adjustable with `AMRENDER_THREADS` (1 to 16).
 
 ## Quick start
@@ -123,7 +123,7 @@ Environment variables: `AMRENDER_THREADS` (1 to 16) sets render threads, `AMREND
 - The QR path is verified with a synthetic fixture only. A real Alight Motion 5 MB QR payload has not been tested yet, because no real sample was available. Unrecognized payloads stop with an error that includes a payload excerpt for mapping.
 - Assets inside a local or remote ZIP package are listed but not yet extracted into the working directory. The tested asset download path is the share-link package.
 - Preset fonts are not included in preset packages, so text renders with a substitute system font, chosen per platform and reported in the render output. Windows and macOS font lookup is implemented and unit-tested as candidate lists, but not yet verified on real Windows or macOS machines.
-- Alight Motion defines 315 effects. This renderer interprets 36 types found in real presets so far; the rest are reported as uninterpreted in the render output. Some interpreted effects and blend formulas remain documented approximations, including subtract, divide, and soft-overlay blending, the exclude blend mode (drawn as normal and reported), gradient stop handling, and general masks beyond text clip masks and layer clipping masks.
+- Alight Motion defines 315 effects. This renderer interprets 70 types so far; the rest are reported as uninterpreted in the render output. Some interpreted effects and blend formulas remain documented approximations, including subtract, divide, and soft-overlay blending, the exclude blend mode (drawn as normal and reported), gradient stop handling, and general masks beyond text clip masks and layer clipping masks.
 - Video media slots decode one FFmpeg process per slot per frame in the current implementation: correct timing, not yet fast. A persistent decoder per slot is the planned upgrade.
 - Results are close to the reference render, not identical to Alight Motion. The measured differences and every remaining approximation are tracked in [docs/format-notes.md](docs/format-notes.md).
 
@@ -147,7 +147,7 @@ cargo test
 cargo build --release
 ```
 
-The test suite currently has 131 tests passing, including a deterministic visual regression fixture. Frame comparison and benchmarking helpers live in `examples/compare_frames.rs` and `examples/benchmark_frame.rs`. The synthetic QR fixture can be regenerated with `cargo run --example make_qr_fixture`.
+The test suite currently has 135 tests passing, including a deterministic visual regression fixture. Frame comparison and benchmarking helpers live in `examples/compare_frames.rs` and `examples/benchmark_frame.rs`. The synthetic QR fixture can be regenerated with `cargo run --example make_qr_fixture`.
 
 ## Project structure
 

@@ -984,3 +984,35 @@ docs/rea-alight-motion-apk.md:
   14 turun 25,09 ke 0,60, 14,5 turun 8,03 ke 0,19, 14,9 tetap
   0,00. Rata-rata kecerahan detik 14,5 web 5,83 dan v10 5,87,
   maks sama-sama 22. Outro sekarang wilayah paling cocok di preset.
+
+## Gelombang efek glow, chromatic, dan warna (25 Desember 2026)
+
+Dipilih dari keluarga yang paling sering muncul di preset JJ dan
+edit foto di luar inventaris Lugu v3 dan Pak Ko Di, yang keduanya
+sudah tertafsirkan penuh (0 efek tak terinterpretasi sebelum dan
+sesudah gelombang ini, diverifikasi inspect kedua project.xml).
+34 tipe baru, total 70 dari 315:
+
+- Post pass pada backing elemen: glow, inner-glow, darkglow,
+  chromaticzoomblur, chromaticvortexblur, vortexblur, boxblur,
+  boxblur2, boxblur3, fastboxblur, rgbsep, vignette.
+- Warna per piksel pada backing: brightcont, brightcont2,
+  coloradj, invert, posterize.
+- Opacity affine: blink, blink2, flicker, flicker2.
+- Alias versi lama berparameter sama: zoomblur, zoomblur2,
+  lensblur, wipe, swirl, swirl2, swirl3, oscillate2, shake
+  (freq jatuh ke speed), turbulentdisplace versi 1 sampai 3
+  (jalur warpblur), wavewarp lama dipetakan ke gelombang tunggal
+  wavewarp2 sumbu dominan.
+- Shape penyesuaian ber-efek post sekarang menyalin komposisi di
+  bawah yang dimask alpha shape sebelum efek, sama seperti
+  sesudah lift, supaya coloradj dan glow menyesuaikan gambar.
+
+Semua PENDEKATAN orisinal dari nama dan parameter definisi resmi,
+belum terverifikasi terhadap render referensi: skala radius glow
+dan strength boxblur (fraksi diagonal bila di bawah 2, piksel
+preset bila di atasnya), strength rgbsep (piksel preset bila di
+atas 1), geometri vignette, duty cycle blink, bentuk derau
+flicker, kurva hardness glow, dan pemetaan sumbu wavewarp lama.
+Preset nyata berikutnya yang memakai keluarga ini adalah bahan
+kalibrasi MAE-nya.

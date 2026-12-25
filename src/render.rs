@@ -29,11 +29,13 @@
 
 use crate::blend::{blend_rgb, BlendingMode};
 use crate::effects::{
-    exposure_lut, fade_alpha, flip_axis_scale, hue_shift, is_interpreted, lift_lut,
-    motion_blur_samples, oscillate_offset, random_displace_offset, saturation_vibrance,
-    shake_offset, spin_degrees, swing_degrees, CircularRippleParams, FourColorGradientParams,
-    GaussianBlurParams, LumakeyParams, MotionBlurParams, PixelateParams, SwirlParams, TileParams,
-    TransformEffectParams, WarpBlurParams, WavewarpParams, WipeParams, ZoomBlurParams,
+    blink_alpha, exposure_lut, fade_alpha, flicker_alpha, flip_axis_scale, hue_shift, invert_color,
+    is_interpreted, legacy_wavewarp_params, lift_lut, motion_blur_samples, oscillate_offset,
+    posterize_color, random_displace_offset, saturation_vibrance, shake_offset, spin_degrees,
+    swing_degrees, BoxBlurParams, CircularRippleParams, ColorAdjustParams, DarkGlowParams,
+    FourColorGradientParams, GaussianBlurParams, GlowParams, LumakeyParams, MotionBlurParams,
+    PixelateParams, RgbSepParams, SwirlParams, TileParams, TransformEffectParams, VignetteParams,
+    VortexBlurParams, WarpBlurParams, WavewarpParams, WipeParams, ZoomBlurParams,
 };
 use crate::model::{Layer, Preset};
 use crate::parser::parse_preset_file;
@@ -804,7 +806,9 @@ fn prepared_affine(
     let ratio_y = out_h as f64 / preset.height.max(1) as f64;
     for effect in layer.effects.iter().filter(|effect| !effect.hidden) {
         match effect.id.as_str() {
-            "com.alightcreative.effects.oscillate3" | "com.alightcreative.effects.oscillate" => {
+            "com.alightcreative.effects.oscillate3"
+            | "com.alightcreative.effects.oscillate2"
+            | "com.alightcreative.effects.oscillate" => {
                 let (dx, dy) = oscillate_offset(effect, progress, elapsed_seconds);
                 affine.tx += dx * ratio_x;
                 affine.ty += dy * ratio_y;
@@ -814,7 +818,7 @@ fn prepared_affine(
                 affine.tx += dx * ratio_x;
                 affine.ty += dy * ratio_y;
             }
-            "com.alightcreative.effects.shake2" => {
+            "com.alightcreative.effects.shake2" | "com.alightcreative.effects.shake" => {
                 let (dx, dy) = shake_offset(effect, progress, elapsed_seconds);
                 affine.tx += dx * ratio_x;
                 affine.ty += dy * ratio_y;
@@ -882,6 +886,12 @@ fn prepared_affine(
             }
             "com.alightcreative.effects.fade" => {
                 affine.opacity *= fade_alpha(effect, progress, elapsed_seconds, remaining_seconds);
+            }
+            "com.alightcreative.effects.blink" | "com.alightcreative.effects.blink2" => {
+                affine.opacity *= blink_alpha(effect, progress, elapsed_seconds);
+            }
+            "com.alightcreative.effects.flicker" | "com.alightcreative.effects.flicker2" => {
+                affine.opacity *= flicker_alpha(effect, progress, elapsed_seconds);
             }
             _ => {}
         }
@@ -988,10 +998,21 @@ fn layer_sample(
                     .wavewarp
                     .push(WavewarpParams::from_effect(effect, progress));
             }
-            "com.alightcreative.effects.swirl4" => {
+            "com.alightcreative.effects.wavewarp" => {
+                sample
+                    .wavewarp
+                    .push(legacy_wavewarp_params(effect, progress));
+            }
+            "com.alightcreative.effects.swirl"
+            | "com.alightcreative.effects.swirl2"
+            | "com.alightcreative.effects.swirl3"
+            | "com.alightcreative.effects.swirl4" => {
                 sample.swirl = Some(SwirlParams::from_effect(effect, progress))
             }
-            "com.alightcreative.effects.warpblur" => {
+            "com.alightcreative.effects.warpblur"
+            | "com.alightcreative.effects.turbulentdisplace"
+            | "com.alightcreative.effects.turbulentdisplace2"
+            | "com.alightcreative.effects.turbulentdisplace3" => {
                 sample.warpblur = Some(WarpBlurParams::from_effect(effect, progress));
             }
             "com.alightcreative.fourcolorgradient" => {
@@ -1501,6 +1522,7 @@ fn apply_adjustment_shape(
     }
     // Komposisi di bawah sebelum elemen ini, sumber lift.
     let comp = surface_to_premult(canvas);
+    let mut comp_copied = false;
     for effect in layer.effects.iter().filter(|effect| !effect.hidden) {
         match effect.id.as_str() {
             "com.alightcreative.effects.lift" => {
@@ -1517,6 +1539,7 @@ fn apply_adjustment_shape(
                     }
                 }
                 premult_to_surface(&mut work, &buffer);
+                comp_copied = true;
             }
             "com.alightcreative.effects.wavewarp2" => {
                 let wavewarp = WavewarpParams::from_effect(effect, progress);
@@ -1593,7 +1616,7 @@ fn apply_adjustment_shape(
                     pixelate_surface(&mut work, &params, ratio_x, ratio_y, region);
                 }
             }
-            "com.alightcreative.effects.wipe2" => {
+            "com.alightcreative.effects.wipe" | "com.alightcreative.effects.wipe2" => {
                 let params = WipeParams::from_effect(effect, progress);
                 wipe_surface(&mut work, &params, region);
             }
@@ -1602,6 +1625,47 @@ fn apply_adjustment_shape(
             | "com.alightcreative.effects.lumakey3" => {
                 let params = LumakeyParams::from_effect(effect, progress);
                 lumakey_surface(&mut work, &params, region);
+            }
+            // Efek pass pasca pada shape penyesuaian bekerja pada
+            // salinan komposisi di bawah yang dimask alpha shape,
+            // sama seperti sesudah lift. Bila lift belum menyalin,
+            // salinan dibuat di sini supaya coloradj, glow, dan
+            // kawan-kawannya menyesuaikan gambar, bukan rect shape.
+            "com.alightcreative.glow"
+            | "com.alightcreative.inner-glow"
+            | "com.alightcreative.effects.darkglow"
+            | "com.alightcreative.effects.chromaticzoomblur"
+            | "com.alightcreative.effects.chromaticvortexblur"
+            | "com.alightcreative.effects.vortexblur"
+            | "com.alightcreative.effects.zoomblur"
+            | "com.alightcreative.effects.zoomblur2"
+            | "com.alightcreative.effects.zoomblur3"
+            | "com.alightcreative.effects.lensblur"
+            | "com.alightcreative.effects.lensblur2"
+            | "com.alightcreative.effects.gaussianblur"
+            | "com.alightcreative.effects.boxblur"
+            | "com.alightcreative.effects.boxblur2"
+            | "com.alightcreative.effects.boxblur3"
+            | "com.alightcreative.effects.fastboxblur"
+            | "com.alightcreative.effects.rgbsep"
+            | "com.alightcreative.effects.vignette"
+            | "com.alightcreative.effects.brightcont"
+            | "com.alightcreative.effects.brightcont2"
+            | "com.alightcreative.effects.coloradj"
+            | "com.alightcreative.effects.invert"
+            | "com.alightcreative.effects.posterize" => {
+                if !comp_copied {
+                    let mut buffer = surface_to_premult(&work);
+                    for (index, pixel) in buffer.iter_mut().enumerate() {
+                        let content_alpha = pixel[3] / 255.0;
+                        for c in 0..4 {
+                            pixel[c] = comp[index][c] * content_alpha;
+                        }
+                    }
+                    premult_to_surface(&mut work, &buffer);
+                    comp_copied = true;
+                }
+                apply_post_effect(ctx, &mut work, layer, effect, progress);
             }
             _ => {}
         }
@@ -2366,10 +2430,30 @@ fn has_post_effect(layer: &Layer, local_time_ms: f64) -> bool {
             "com.alightcreative.effects.gaussianblur" => {
                 GaussianBlurParams::from_effect(effect, progress).strength > 0.001
             }
-            "com.alightcreative.effects.zoomblur3" => {
+            "com.alightcreative.effects.zoomblur"
+            | "com.alightcreative.effects.zoomblur2"
+            | "com.alightcreative.effects.zoomblur3"
+            | "com.alightcreative.effects.chromaticzoomblur" => {
                 ZoomBlurParams::from_effect(effect, progress).strength.abs() > 0.001
             }
-            "com.alightcreative.effects.lensblur2"
+            "com.alightcreative.glow"
+            | "com.alightcreative.inner-glow"
+            | "com.alightcreative.effects.darkglow"
+            | "com.alightcreative.effects.chromaticvortexblur"
+            | "com.alightcreative.effects.vortexblur"
+            | "com.alightcreative.effects.boxblur"
+            | "com.alightcreative.effects.boxblur2"
+            | "com.alightcreative.effects.boxblur3"
+            | "com.alightcreative.effects.fastboxblur"
+            | "com.alightcreative.effects.rgbsep"
+            | "com.alightcreative.effects.vignette"
+            | "com.alightcreative.effects.brightcont"
+            | "com.alightcreative.effects.brightcont2"
+            | "com.alightcreative.effects.coloradj"
+            | "com.alightcreative.effects.invert"
+            | "com.alightcreative.effects.posterize" => true,
+            "com.alightcreative.effects.lensblur"
+            | "com.alightcreative.effects.lensblur2"
             | "com.alightcreative.effects.sharpen"
             | "com.alightcreative.effects.mirror"
             | "com.alightcreative.effects.dblur" => true,
@@ -2379,7 +2463,7 @@ fn has_post_effect(layer: &Layer, local_time_ms: f64) -> bool {
             // Wipe dan lumakey selalu memask, pixelate dan transform
             // selalu mengubah hasil elemen selama parameternya bukan
             // netral.
-            "com.alightcreative.effects.wipe2" => true,
+            "com.alightcreative.effects.wipe" | "com.alightcreative.effects.wipe2" => true,
             "com.alightcreative.effects.lumakey"
             | "com.alightcreative.effects.lumakey2"
             | "com.alightcreative.effects.lumakey3" => true,
@@ -2409,86 +2493,155 @@ fn apply_post_effects(
 ) {
     let progress = layer.progress_at(local_time_ms).unwrap_or(0.0);
     for effect in layer.effects.iter().filter(|effect| !effect.hidden) {
-        match effect.id.as_str() {
-            "com.alightcreative.effects.gaussianblur" => {
-                let params = GaussianBlurParams::from_effect(effect, progress);
-                let sigma = params.sigma(ctx.out_w as f64, ctx.out_h as f64);
-                if sigma > 0.05 {
-                    blur_surface(backing, sigma);
-                }
+        apply_post_effect(ctx, backing, layer, effect, progress);
+    }
+}
+
+/// Satu efek pass pasca pada backing, dipakai jalur elemen biasa
+/// dan shape penyesuaian.
+fn apply_post_effect(
+    ctx: &SceneContext,
+    backing: &mut Surface,
+    layer: &Layer,
+    effect: &crate::model::Effect,
+    progress: f64,
+) {
+    let _ = layer;
+    match effect.id.as_str() {
+        "com.alightcreative.effects.gaussianblur" => {
+            let params = GaussianBlurParams::from_effect(effect, progress);
+            let sigma = params.sigma(ctx.out_w as f64, ctx.out_h as f64);
+            if sigma > 0.05 {
+                blur_surface(backing, sigma);
             }
-            "com.alightcreative.effects.circularripple2" => {
-                let params = CircularRippleParams::from_effect(effect, progress);
-                if params.strength != 0.0 {
-                    ripple_surface(backing, &params);
-                }
+        }
+        "com.alightcreative.effects.circularripple2" => {
+            let params = CircularRippleParams::from_effect(effect, progress);
+            if params.strength != 0.0 {
+                ripple_surface(backing, &params);
             }
-            "com.alightcreative.effects.zoomblur3" => {
-                let params = ZoomBlurParams::from_effect(effect, progress);
-                if params.strength.abs() > 0.001 {
-                    zoom_blur_surface(backing, &params);
-                }
+        }
+        "com.alightcreative.effects.zoomblur"
+        | "com.alightcreative.effects.zoomblur2"
+        | "com.alightcreative.effects.zoomblur3" => {
+            let params = ZoomBlurParams::from_effect(effect, progress);
+            if params.strength.abs() > 0.001 {
+                zoom_blur_surface(backing, &params);
             }
-            "com.alightcreative.effects.lensblur2" => {
-                // PENDEKATAN: lens blur dipetakan ke Gaussian karena bentuk
-                // aperture shader asli belum terbukti.
-                let strength = effect.value_at("strength", progress, 0.15).abs();
-                let radius = effect.value_at("radius", progress, 0.15).abs();
-                let sigma = (strength * radius * (ctx.out_w as f64).hypot(ctx.out_h as f64) * 0.12)
-                    .clamp(0.0, 64.0);
-                if sigma > 0.05 {
-                    blur_surface(backing, sigma);
-                }
+        }
+        "com.alightcreative.effects.chromaticzoomblur" => {
+            let params = ZoomBlurParams::from_effect(effect, progress);
+            if params.strength.abs() > 0.001 {
+                chromatic_zoom_blur_surface(backing, &params);
             }
-            "com.alightcreative.effects.sharpen" => {
-                let strength = effect.value_at("strength", progress, 1.0);
-                let radius = effect.value_at("radius", progress, 1.0);
-                if strength.abs() > 0.001 {
-                    sharpen_surface(backing, strength, radius);
-                }
+        }
+        "com.alightcreative.effects.lensblur" | "com.alightcreative.effects.lensblur2" => {
+            // PENDEKATAN: lens blur dipetakan ke Gaussian karena bentuk
+            // aperture shader asli belum terbukti.
+            let strength = effect.value_at("strength", progress, 0.15).abs();
+            let radius = effect.value_at("radius", progress, 0.15).abs();
+            let sigma = (strength * radius * (ctx.out_w as f64).hypot(ctx.out_h as f64) * 0.12)
+                .clamp(0.0, 64.0);
+            if sigma > 0.05 {
+                blur_surface(backing, sigma);
             }
-            "com.alightcreative.effects.mirror" => {
-                mirror_surface(
-                    backing,
-                    effect.value_at("type", progress, 0.0).round() as i32,
-                    effect.value_at("offset", progress, 0.0),
-                    effect.value_at("alpha", progress, 1.0).clamp(0.0, 1.0),
-                    effect.value_at("blendMode", progress, 0.0).round() as i32,
-                );
+        }
+        "com.alightcreative.effects.sharpen" => {
+            let strength = effect.value_at("strength", progress, 1.0);
+            let radius = effect.value_at("radius", progress, 1.0);
+            if strength.abs() > 0.001 {
+                sharpen_surface(backing, strength, radius);
             }
-            "com.alightcreative.effects.dblur" => {
-                directional_blur_surface(
-                    backing,
-                    effect.value_at("strength", progress, 0.15),
-                    effect.value_at("angle", progress, 0.0),
-                );
-            }
-            "com.alightcreative.effects.wipe2" => {
-                let params = WipeParams::from_effect(effect, progress);
-                wipe_surface(backing, &params, None);
-            }
-            "com.alightcreative.effects.lumakey"
-            | "com.alightcreative.effects.lumakey2"
-            | "com.alightcreative.effects.lumakey3" => {
-                let params = LumakeyParams::from_effect(effect, progress);
-                lumakey_surface(backing, &params, None);
-            }
-            "com.alightcreative.effects.pixelate2" => {
-                let params = PixelateParams::from_effect(effect, progress);
-                if params.size > 0.0 {
-                    let ratio_x = ctx.out_w as f64 / ctx.preset.width.max(1) as f64;
-                    let ratio_y = ctx.out_h as f64 / ctx.preset.height.max(1) as f64;
-                    pixelate_surface(backing, &params, ratio_x, ratio_y, None);
-                }
-            }
-            "com.alightcreative.effects.transform" => {
-                let params = TransformEffectParams::from_effect(effect, progress);
+        }
+        "com.alightcreative.effects.mirror" => {
+            mirror_surface(
+                backing,
+                effect.value_at("type", progress, 0.0).round() as i32,
+                effect.value_at("offset", progress, 0.0),
+                effect.value_at("alpha", progress, 1.0).clamp(0.0, 1.0),
+                effect.value_at("blendMode", progress, 0.0).round() as i32,
+            );
+        }
+        "com.alightcreative.effects.dblur" => {
+            directional_blur_surface(
+                backing,
+                effect.value_at("strength", progress, 0.15),
+                effect.value_at("angle", progress, 0.0),
+            );
+        }
+        "com.alightcreative.effects.wipe" | "com.alightcreative.effects.wipe2" => {
+            let params = WipeParams::from_effect(effect, progress);
+            wipe_surface(backing, &params, None);
+        }
+        "com.alightcreative.effects.lumakey"
+        | "com.alightcreative.effects.lumakey2"
+        | "com.alightcreative.effects.lumakey3" => {
+            let params = LumakeyParams::from_effect(effect, progress);
+            lumakey_surface(backing, &params, None);
+        }
+        "com.alightcreative.effects.pixelate2" => {
+            let params = PixelateParams::from_effect(effect, progress);
+            if params.size > 0.0 {
                 let ratio_x = ctx.out_w as f64 / ctx.preset.width.max(1) as f64;
                 let ratio_y = ctx.out_h as f64 / ctx.preset.height.max(1) as f64;
-                transform_surface(backing, &params, ratio_x, ratio_y, None);
+                pixelate_surface(backing, &params, ratio_x, ratio_y, None);
             }
-            _ => {}
         }
+        "com.alightcreative.effects.transform" => {
+            let params = TransformEffectParams::from_effect(effect, progress);
+            let ratio_x = ctx.out_w as f64 / ctx.preset.width.max(1) as f64;
+            let ratio_y = ctx.out_h as f64 / ctx.preset.height.max(1) as f64;
+            transform_surface(backing, &params, ratio_x, ratio_y, None);
+        }
+        "com.alightcreative.glow" => {
+            let params = GlowParams::from_effect(effect, progress);
+            let ratio = ctx.out_w as f64 / ctx.preset.width.max(1) as f64;
+            glow_surface(backing, &params, ratio, false);
+        }
+        "com.alightcreative.inner-glow" => {
+            let params = GlowParams::from_effect(effect, progress);
+            let ratio = ctx.out_w as f64 / ctx.preset.width.max(1) as f64;
+            glow_surface(backing, &params, ratio, true);
+        }
+        "com.alightcreative.effects.darkglow" => {
+            let params = DarkGlowParams::from_effect(effect, progress);
+            dark_glow_surface(backing, &params);
+        }
+        "com.alightcreative.effects.vortexblur"
+        | "com.alightcreative.effects.chromaticvortexblur" => {
+            let params = VortexBlurParams::from_effect(effect, progress);
+            vortex_blur_surface(backing, &params);
+        }
+        "com.alightcreative.effects.boxblur"
+        | "com.alightcreative.effects.boxblur2"
+        | "com.alightcreative.effects.boxblur3"
+        | "com.alightcreative.effects.fastboxblur" => {
+            let params = BoxBlurParams::from_effect(effect, progress);
+            let ratio = ctx.out_w as f64 / ctx.preset.width.max(1) as f64;
+            box_blur_surface(backing, &params, ratio);
+        }
+        "com.alightcreative.effects.rgbsep" => {
+            let params = RgbSepParams::from_effect(effect, progress);
+            let ratio_x = ctx.out_w as f64 / ctx.preset.width.max(1) as f64;
+            rgb_sep_surface(backing, &params, ratio_x);
+        }
+        "com.alightcreative.effects.vignette" => {
+            let params = VignetteParams::from_effect(effect, progress);
+            vignette_surface(backing, &params);
+        }
+        "com.alightcreative.effects.brightcont"
+        | "com.alightcreative.effects.brightcont2"
+        | "com.alightcreative.effects.coloradj" => {
+            let params = ColorAdjustParams::from_effect(effect, progress);
+            color_map_surface(backing, |color| params.apply(color));
+        }
+        "com.alightcreative.effects.invert" => {
+            color_map_surface(backing, |color| invert_color(effect, color));
+        }
+        "com.alightcreative.effects.posterize" => {
+            color_map_surface(backing, |color| posterize_color(effect, progress, color));
+        }
+        _ => {}
     }
 }
 
@@ -2646,6 +2799,319 @@ fn zoom_blur_surface(surface: &mut Surface, params: &ZoomBlurParams) {
                 }
             }
             output[(y * width + x) as usize] = sum.map(|value| value / taps as f32);
+        }
+    }
+    premult_to_surface(surface, &output);
+}
+
+/// Peta warna per piksel pada backing premultiplied: warna
+/// di-unpremultiply, dipetakan, lalu di-premultiply lagi. Alpha
+/// tidak berubah.
+fn color_map_surface(surface: &mut Surface, map: impl Fn([f64; 3]) -> [f64; 3]) {
+    let (width, height) = (surface.img.width(), surface.img.height());
+    for y in 0..height {
+        for x in 0..width {
+            let index = (y * width + x) as usize;
+            let alpha = surface
+                .alpha
+                .as_ref()
+                .map(|map| map[index] as f64)
+                .unwrap_or(1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let pixel = surface.img.get_pixel(x, y);
+            let color = [
+                pixel[0] as f64 / alpha,
+                pixel[1] as f64 / alpha,
+                pixel[2] as f64 / alpha,
+            ];
+            let mapped = map(color);
+            let pixel = surface.img.get_pixel_mut(x, y);
+            for c in 0..3 {
+                pixel[c] = (mapped[c] * alpha).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// Glow luar dan dalam pendekatan: alpha elemen diblur, diwarnai
+/// color, lalu glow luar dikompositkan di bawah elemen dan glow
+/// dalam dicampur di tepi dalam elemen. blendMode 1 multiply dan
+/// 2 screen didekati pada warna glow melawan elemen, mode lain
+/// normal. PENDEKATAN kurva hardness dan blend.
+fn glow_surface(surface: &mut Surface, params: &GlowParams, ratio: f64, inner: bool) {
+    let (width, height) = (surface.img.width(), surface.img.height());
+    let sigma = params.sigma(width as f64, height as f64, ratio);
+    if sigma < 0.05 || params.alpha <= 0.0 {
+        return;
+    }
+    let original = surface_to_premult(surface);
+    let mut blurred_surface = Surface {
+        img: surface.img.clone(),
+        alpha: surface.alpha.clone(),
+    };
+    blur_surface(&mut blurred_surface, sigma);
+    let blurred = surface_to_premult(&blurred_surface);
+    let sharpen = |a: f32| -> f32 {
+        let curved = a.powf(1.0 - params.hardness as f32 * 0.75);
+        (curved * params.alpha as f32).clamp(0.0, 1.0)
+    };
+    let output: Vec<[f32; 4]> = original
+        .iter()
+        .zip(&blurred)
+        .map(|(orig, blur)| {
+            let orig_alpha = orig[3] / 255.0;
+            let blur_alpha = blur[3] / 255.0;
+            if inner {
+                // Tepi dalam: alpha elemen tinggi tetapi alpha blur
+                // lebih rendah di dekat batas.
+                let edge = ((orig_alpha - blur_alpha) * 2.0).clamp(0.0, 1.0);
+                let mix = sharpen(edge) * orig_alpha;
+                let mut pixel = *orig;
+                for c in 0..3 {
+                    let glow_premult = params.color[c] as f32 * orig_alpha;
+                    pixel[c] = orig[c] * (1.0 - mix) + glow_premult * mix;
+                }
+                pixel
+            } else {
+                let glow_alpha = sharpen(blur_alpha);
+                let mut pixel = [0.0_f32; 4];
+                for c in 0..3 {
+                    let glow_premult = params.color[c] as f32 * glow_alpha;
+                    pixel[c] = glow_premult * (1.0 - orig_alpha) + orig[c];
+                }
+                pixel[3] = (glow_alpha + orig_alpha * (1.0 - glow_alpha)) * 255.0;
+                pixel
+            }
+        })
+        .collect();
+    premult_to_surface(surface, &output);
+}
+
+/// Dark glow pendekatan: piksel gelap di bawah threshold menjadi
+/// sumber pancaran warna terblur di bawah elemen.
+fn dark_glow_surface(surface: &mut Surface, params: &DarkGlowParams) {
+    let (width, height) = (surface.img.width(), surface.img.height());
+    let original = surface_to_premult(surface);
+    let mut source_surface = Surface::transparent(width, height);
+    let source: Vec<[f32; 4]> = original
+        .iter()
+        .map(|pixel| {
+            let alpha = pixel[3] / 255.0;
+            if alpha <= 0.0 {
+                return [0.0; 4];
+            }
+            let luma = (0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2]) / 255.0;
+            let dark = ((params.threshold as f32 - luma) / params.threshold.max(0.01) as f32)
+                .clamp(0.0, 1.0)
+                * alpha;
+            [
+                params.color[0] as f32 * dark,
+                params.color[1] as f32 * dark,
+                params.color[2] as f32 * dark,
+                dark * 255.0,
+            ]
+        })
+        .collect();
+    premult_to_surface(&mut source_surface, &source);
+    let sigma = (params.strength * (width as f64).hypot(height as f64) * 0.02).clamp(0.5, 64.0);
+    blur_surface(&mut source_surface, sigma);
+    let blurred = surface_to_premult(&source_surface);
+    let output: Vec<[f32; 4]> = original
+        .iter()
+        .zip(&blurred)
+        .map(|(orig, glow)| {
+            let orig_alpha = orig[3] / 255.0;
+            let glow_alpha = (glow[3] / 255.0 * params.alpha as f32).clamp(0.0, 1.0);
+            let mut pixel = [0.0_f32; 4];
+            for c in 0..3 {
+                pixel[c] = glow[c] * params.alpha as f32 * (1.0 - orig_alpha) + orig[c];
+            }
+            pixel[3] = (glow_alpha + orig_alpha * (1.0 - glow_alpha)) * 255.0;
+            pixel
+        })
+        .collect();
+    premult_to_surface(surface, &output);
+}
+
+/// Box blur keluarga: iter kali box blur sumbu, horizontal saja
+/// bila hblur, selain itu kedua sumbu.
+fn box_blur_surface(surface: &mut Surface, params: &BoxBlurParams, ratio: f64) {
+    let (width, height) = (surface.img.width() as usize, surface.img.height() as usize);
+    let radius = params.radius(width as f64, height as f64, ratio);
+    if radius == 0 || width == 0 || height == 0 {
+        return;
+    }
+    let mut buffer = surface_to_premult(surface);
+    let mut scratch = vec![[0.0_f32; 4]; buffer.len()];
+    for _ in 0..params.iterations {
+        box_blur_axis(&buffer, &mut scratch, width, height, radius, true);
+        if params.horizontal_only {
+            std::mem::swap(&mut buffer, &mut scratch);
+        } else {
+            box_blur_axis(&scratch, &mut buffer, width, height, radius, false);
+        }
+    }
+    premult_to_surface(surface, &buffer);
+}
+
+/// RGB separation: kanal merah disampel bergeser +offset, biru
+/// -offset, hijau dan alpha tetap. PENDEKATAN centerChannel dan
+/// mode belum ditafsirkan.
+fn rgb_sep_surface(surface: &mut Surface, params: &RgbSepParams, ratio_x: f64) {
+    let (width, height) = (surface.img.width(), surface.img.height());
+    let (ox, oy) = params.offset(width as f64, ratio_x);
+    if ox.abs() < 0.05 && oy.abs() < 0.05 {
+        return;
+    }
+    let source = surface_to_premult(surface);
+    let mut output = source.clone();
+    for y in 0..height {
+        for x in 0..width {
+            let index = (y * width + x) as usize;
+            let red = sample_premult_bilinear(&source, width, height, x as f64 + ox, y as f64 + oy);
+            let blue =
+                sample_premult_bilinear(&source, width, height, x as f64 - ox, y as f64 - oy);
+            output[index][0] = red[0];
+            output[index][2] = blue[2];
+            output[index][3] = output[index][3].max(red[3]).max(blue[3]);
+        }
+    }
+    premult_to_surface(surface, &output);
+}
+
+/// Vignette: tepi dicampur ke warna overlay sebesar faktor
+/// vignette, punchout mengurangi alpha tepi sebagai gantinya.
+fn vignette_surface(surface: &mut Surface, params: &VignetteParams) {
+    let (width, height) = (surface.img.width(), surface.img.height());
+    if params.strength <= 0.0 {
+        return;
+    }
+    for y in 0..height {
+        for x in 0..width {
+            let factor = params.factor(
+                (x as f64 + 0.5) / width.max(1) as f64,
+                (y as f64 + 0.5) / height.max(1) as f64,
+            );
+            if factor <= 0.0 {
+                continue;
+            }
+            let index = (y * width + x) as usize;
+            let alpha = surface
+                .alpha
+                .as_ref()
+                .map(|map| map[index] as f64)
+                .unwrap_or(1.0);
+            if params.punchout {
+                let keep = 1.0 - factor;
+                let pixel = surface.img.get_pixel_mut(x, y);
+                for channel in &mut pixel.0 {
+                    *channel = (*channel as f64 * keep).round() as u8;
+                }
+                if let Some(alpha_map) = &mut surface.alpha {
+                    alpha_map[index] = (alpha_map[index] as f64 * keep) as f32;
+                }
+            } else if alpha > 0.0 {
+                let pixel = surface.img.get_pixel_mut(x, y);
+                for c in 0..3 {
+                    let target = params.color[c] * alpha;
+                    pixel[c] = (pixel[c] as f64 * (1.0 - factor) + target * factor)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
+/// Vortex blur: sampel diputar mengelilingi tengah sebesar
+/// strength putaran di tengah meluruh pada radius, dirata-rata
+/// tiga tap sudut. Chromatic menambahkan geseran radial kanal
+/// merah dan biru sebesar colorAberration.
+fn vortex_blur_surface(surface: &mut Surface, params: &VortexBlurParams) {
+    let (width, height) = (surface.img.width(), surface.img.height());
+    if params.strength == 0.0 && params.aberration == 0.0 {
+        return;
+    }
+    let source = surface_to_premult(surface);
+    let center_x = params.center[0].clamp(0.0, 1.0) * width as f64;
+    let center_y = (1.0 - params.center[1].clamp(0.0, 1.0)) * height as f64;
+    let radius_px = params.radius * width.min(height) as f64;
+    let mut output = source.clone();
+    for y in 0..height {
+        for x in 0..width {
+            let dx = x as f64 + 0.5 - center_x;
+            let dy = y as f64 + 0.5 - center_y;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let falloff = (1.0 - dist / radius_px.max(1.0)).clamp(0.0, 1.0);
+            let index = (y * width + x) as usize;
+            let mut sum = [0.0_f32; 4];
+            for step in -1..=1 {
+                let angle = params.strength * std::f64::consts::TAU * falloff * step as f64 / 2.0;
+                let (sin, cos) = angle.sin_cos();
+                let sx = center_x + cos * dx - sin * dy - 0.5;
+                let sy = center_y + sin * dx + cos * dy - 0.5;
+                let tap = sample_premult_bilinear(&source, width, height, sx, sy);
+                for c in 0..4 {
+                    sum[c] += tap[c] / 3.0;
+                }
+            }
+            if params.aberration != 0.0 && dist > 0.5 {
+                let shift = params.aberration * falloff * width as f64 * 0.05;
+                let (ux, uy) = (dx / dist, dy / dist);
+                let red = sample_premult_bilinear(
+                    &source,
+                    width,
+                    height,
+                    x as f64 + ux * shift,
+                    y as f64 + uy * shift,
+                );
+                let blue = sample_premult_bilinear(
+                    &source,
+                    width,
+                    height,
+                    x as f64 - ux * shift,
+                    y as f64 - uy * shift,
+                );
+                sum[0] = red[0];
+                sum[2] = blue[2];
+            }
+            output[index] = sum;
+        }
+    }
+    premult_to_surface(surface, &output);
+}
+
+/// Chromatic zoom blur: zoom blur dengan kekuatan berbeda per
+/// kanal, merah paling jauh, biru paling dekat, hijau di tengah.
+fn chromatic_zoom_blur_surface(surface: &mut Surface, params: &ZoomBlurParams) {
+    let (width, height) = (surface.img.width() as i32, surface.img.height() as i32);
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let source = surface_to_premult(surface);
+    let center_x = params.center[0].clamp(0.0, 1.0) * (width - 1) as f64;
+    let center_y = (1.0 - params.center[1].clamp(0.0, 1.0)) * (height - 1) as f64;
+    let strength = params.strength.abs().clamp(0.0, 2.0);
+    let taps = 4;
+    let channel_scale = [1.5, 1.0, 0.5, 1.0];
+    let mut output = source.clone();
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0.0_f32; 4];
+            for step in 0..taps {
+                let base_factor = strength * step as f64 / (taps - 1) as f64;
+                for c in 0..4 {
+                    let factor = (base_factor * channel_scale[c]).clamp(0.0, 1.0);
+                    let sx = (x as f64 + (center_x - x as f64) * factor).round() as i32;
+                    let sy = (y as f64 + (center_y - y as f64) * factor).round() as i32;
+                    let pixel =
+                        source[(sy.clamp(0, height - 1) * width + sx.clamp(0, width - 1)) as usize];
+                    sum[c] += pixel[c] / taps as f32;
+                }
+            }
+            output[(y * width + x) as usize] = sum;
         }
     }
     premult_to_surface(surface, &output);
@@ -4791,5 +5257,58 @@ mod tests {
         // Elemennya tetap digambar normal, bukan hilang.
         let frame = shape_frame(&preset);
         assert_eq!(frame.get_pixel(10, 10).0, [0, 255, 0]);
+    }
+    #[test]
+    fn glow_wave_effects_change_frame() {
+        let positions: std::collections::HashMap<String, usize> =
+            [("amproj:a.webp".to_string(), 0)].into_iter().collect();
+        let gradient = image::RgbImage::from_fn(40, 40, |x, y| {
+            image::Rgb([(x * 6) as u8, (y * 6) as u8, 128])
+        });
+        let bases = vec![gradient];
+        let frame_with = |effect: &str| {
+            let preset = parse_preset_xml(&format!(
+                r#"<scene title="Uji" width="100" height="100" totalTime="2000" fps="30">
+                     <shape id="1" startTime="0" endTime="2000" fillType="media" fillImage="amproj:a.webp">
+                       {effect}
+                     </shape>
+                   </scene>"#
+            ))
+            .expect("preset valid");
+            timing_frame(&preset, &positions, &bases, 500.0, 1000.0 / 30.0, 40, 40)
+        };
+        let plain = frame_with("");
+        for effect in [
+            r#"<effect id="com.alightcreative.effects.rgbsep" locallyApplied="false"><property name="strength" type="float" value="8" /><property name="angle" type="float" value="0" /></effect>"#,
+            r#"<effect id="com.alightcreative.effects.vignette" locallyApplied="false"><property name="scale" type="float" value="0.3" /><property name="feather" type="float" value="0.5" /><property name="strength" type="float" value="1" /></effect>"#,
+            r#"<effect id="com.alightcreative.effects.coloradj" locallyApplied="false"><property name="brightness" type="float" value="0.2" /></effect>"#,
+            r#"<effect id="com.alightcreative.effects.boxblur2" locallyApplied="false"><property name="strength" type="float" value="0.2" /><property name="iter" type="float" value="2" /></effect>"#,
+            r#"<effect id="com.alightcreative.effects.chromaticzoomblur" locallyApplied="false"><property name="strength" type="float" value="0.3" /></effect>"#,
+            r#"<effect id="com.alightcreative.effects.vortexblur" locallyApplied="false"><property name="strength" type="float" value="0.2" /><property name="radius" type="float" value="0.8" /></effect>"#,
+            r#"<effect id="com.alightcreative.effects.invert" locallyApplied="false" />"#,
+            r#"<effect id="com.alightcreative.effects.blink" locallyApplied="false"><property name="freq" type="float" value="1" /></effect>"#,
+            r##"<effect id="com.alightcreative.effects.darkglow" locallyApplied="false"><property name="strength" type="float" value="0.5" /><property name="threshold" type="float" value="0.8" /><property name="color" type="color" value="#ffff0000" /></effect>"##,
+        ] {
+            let frame = frame_with(effect);
+            assert_ne!(
+                frame.as_raw(),
+                plain.as_raw(),
+                "efek harus mengubah frame: {effect}"
+            );
+        }
+        // Glow pada elemen kecil di atas latar: halo menyebar keluar
+        // batas shape. Diuji langsung pada backing impuls.
+        let mut surface = Surface::transparent(41, 41);
+        composite_pixel(&mut surface, 20, 20, [255.0, 255.0, 255.0], 1.0);
+        let glow = GlowParams {
+            radius: 0.2,
+            alpha: 1.0,
+            hardness: 0.0,
+            color: [255.0, 0.0, 0.0],
+            blend_mode: 0,
+        };
+        glow_surface(&mut surface, &glow, 1.0, false);
+        assert!(surface.img.get_pixel(24, 20)[0] > 0, "halo glow menyebar");
+        assert_eq!(surface.img.get_pixel(24, 20)[1], 0, "halo berwarna merah");
     }
 }

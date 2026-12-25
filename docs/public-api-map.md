@@ -694,3 +694,163 @@ Tidak terdokumentasi di halaman ini, jadi tidak boleh dikarang:
   Troubleshooting.
 - Keadaan amrender-rs dibaca dari `README.md`, `docs/format-notes.md`,
   dan `src/*.rs` pada repo ini, 24 Desember 2026.
+
+## 6. Pencarian sumber publik soal pengambilan paket, 24 Desember 2026 malam
+
+Pencarian tambahan atas repo, dokumentasi, changelog, halaman unduhan,
+dan tulisan publik soal am web dan am-render, khusus bagian resolusi
+link dan pengambilan paket preset dari Alight Motion. Hanya sumber yang
+dipublikasikan pemiliknya yang dibaca. Tidak ada upaya mengakali App
+Check atau Play Integrity, mengekstrak kredensial, atau menyamar jadi
+aplikasi.
+
+Sumber publik yang ditemukan:
+
+- Dokumentasi runtime dan HTTP API di
+  https://am.zervida.my.id/runtime/docs.html, sudah dipetakan di
+  bagian 1. Endpoint converter `POST /api/link` dan
+  `GET /api/project-xml` adalah permukaan publiknya, tanpa penjelasan
+  cara server mengambil paket dari Alight Motion.
+- Halaman unduhan https://am.zervida.my.id/downloads/am-render.txt,
+  quick start paket Node am-render 0.2.2. Menyebut project, media,
+  engine publik, dan NanoVG terunduh otomatis, tanpa rincian
+  pengambilan paket.
+- Halaman tentang https://am.zervida.my.id/runtime/about.html,
+  perjalanan AM Web sejak 13 September 2026, menyebut mesinnya
+  reverse-engineered, tanpa rincian resolusi link.
+- Repo publik https://github.com/adamnursetyawan3/amrender-skill,
+  pembungkus CLI dan skill di atas am-render karya kukuh. Paket
+  am-render.tgz di repo itu dinyatakan tidak tercakup lisensi MIT
+  repo dan tunduk pada ketentuan pembuatnya.
+- Situs induk https://zervida.my.id/ menyebut AM Web sebagai produk
+  rendering preset di browser, tanpa rincian teknis pengambilan paket.
+- Halaman modloader di domain yang sama menunjukkan pembuatnya juga
+  memodifikasi APK Alight Motion, tetapi tidak menjelaskan jalur
+  pengambilan paket server.
+
+Kesimpulan: tidak ada source publik mesin am web atau am-render, dan
+tidak ada publikasi soal cara server mereka mengambil paket dari balik
+App Check Play Integrity. Yang dipublikasikan hanya kontrak endpoint
+converter dan paket distribusi tertutup. Mekanisme pengambilan paket
+tetap tertutup, jadi jalur link amrender-rs tetap bergantung layanan
+mereka, dan jalur mandiri tetap XML, ZIP, dan QR unggahan pengguna.
+
+## 7. Repo publik NimzzAI/render-alight-motion, 24 Desember 2026 malam
+
+Repo publik https://github.com/NimzzAI/render-alight-motion dibaca
+read-only, kodenya tidak dijalankan dan tidak disalin. Isinya aplikasi
+web Vercel untuk preview dan ekspor preset Alight Motion dari link
+share atau unggahan XML, dengan runtime parser dan renderer JavaScript
+sendiri di folder `runtime` dan satu fungsi serverless di `api/am.js`.
+
+Cara pengambilan paketnya berbeda dari am web. Ia tidak memanggil
+layanan am web dan tidak memanggil fungsi callable Alight Motion.
+Perilaku yang tertulis di kode publiknya:
+
+- Link share diambil halamannya, lalu uid dan pid dibaca dari pola
+  `/am/share/u/<uid>/p/<pid>`, termasuk sesudah redirect link pendek.
+- Nama bucket Firebase Storage dibaca dari URL thumbnail pada halaman
+  share, dengan bucket bawaan bila thumbnail tidak ditemukan. Token
+  thumbnail tidak dipakai.
+- Serverless function mencoba mendaftar objek Firebase Storage lewat
+  REST tanpa autentikasi pada prefix `share/u/<uid>/p/<pid>/`, lalu
+  mencoba mengunduh kandidat objek dari hasil daftar itu dan beberapa
+  nama tebakan seperti package.zip, project.zip, optimized.zip,
+  package, project.xml, dan project, juga tanpa autentikasi.
+- Bila kandidat terbaca sebagai ZIP, project XML, gambar, dan audio
+  diekstrak di server lalu dikirim ke browser sebagai JSON, media
+  dalam base64. Bila XML polos, XML itu langsung dipakai. Video di
+  dalam paket tidak diekstrak oleh jalur ini.
+- Bila tidak ada kandidat yang terbaca, API mengembalikan error yang
+  menyebut format mungkin berubah atau butuh auth, dan UI menyuruh
+  pengguna mengunggah XML manual.
+
+Batas bukti: keberhasilan jalur ini tidak diverifikasi dalam
+pemeriksaan ini, dan kodenya sendiri mengantisipasi kegagalan auth.
+Tidak ada kredensial, token, App Check, atau Play Integrity yang
+dipakai atau diakali di kode publiknya; ia hanya mengandalkan
+kemungkinan objek storage dapat didaftar dan dibaca tanpa autentikasi
+pada prefix yang diturunkan dari link share publik. Karena itu repo
+ini belum membuktikan jalur link mandiri yang andal untuk web
+amrender-rs. Nilai praktisnya adalah hipotesis jalur langsung yang
+perlu izin dan verifikasi tersendiri sebelum dipakai, sedangkan
+jalur bersih yang sudah terbukti tetap XML, ZIP, dan QR unggahan
+pengguna.
+
+Uji jalur itu pada 24 Desember 2026 malam memakai link share publik
+preset Pak Ko Di yang diberikan pemilik proyek, permintaan baca biasa
+tanpa kredensial dan tanpa menjalankan kode repo tersebut:
+
+- Halaman share: HTTP 200, 5.462 byte. Bucket terbaca dari URL
+  thumbnail sebagai `alight-creative.appspot.com`, token thumbnail
+  tidak dipakai dan tidak dicatat.
+- Daftar objek prefix `share/u/<uid>/p/<pid>/` tanpa autentikasi:
+  Firebase Storage REST menjawab HTTP 403 Permission denied, dan
+  Google Cloud Storage JSON API menjawab HTTP 401, anonymous caller
+  tidak punya `storage.objects.list`. Langkah daftar gagal.
+- Unduh kandidat nama tebakan package.zip, project.zip,
+  optimized.zip, package, project.xml, dan project pada prefix yang
+  sama tanpa autentikasi: semuanya HTTP 404.
+- Sebagai pembanding, objek thumbnail yang namanya memang tertulis
+  di halaman share terbaca tanpa token, HTTP 200 image/jpeg. Jadi
+  aturan storage mengizinkan baca objek yang namanya diketahui,
+  tetapi tidak mengizinkan mendaftar isi prefix, dan nama objek
+  paket preset ini bukan salah satu nama tebakan di atas.
+
+Kesimpulan uji: jalur NimzzAI tidak berhasil mengambil paket preset
+ini. Ia hanya akan bekerja bila daftar objek diizinkan atau nama
+objek paket diketahui, dan keduanya tidak berlaku pada link yang
+diuji. Untuk web amrender-rs, jalur link mandiri tetap belum
+terbukti; jalur bersih yang terbukti tetap XML, ZIP, dan QR unggahan
+pengguna, dan link share tetap bergantung layanan am web.
+
+## 8. View-source halaman publik am web, 25 Desember 2026 dini hari
+
+Atas usul Aditya, sumber yang memang disajikan publik ke browser
+pengunjung diperiksa satu per satu secara read-only: halaman utama
+(11.231 byte), halaman preset (214.359 byte), halaman converter XML
+(50.919 byte), bundle preset ber-hash yang dirujuk halaman preset saat
+pemeriksaan (537.470 byte, hash sudah berganti dari catatan lama),
+`cloud-render.js` (24.298 byte), bundle runtime CDN
+`am-runtime.js` (495.140 byte, versi 1.0.0 menurut manifest CDN),
+app shell, boot PWA, dan service worker. Kode mereka tidak disalin,
+tidak dijalankan, dan tidak ada kredensial atau token yang dicatat.
+
+Fakta teramati:
+
+- Di semua berkas di atas tidak ditemukan pola `firebase`,
+  `firestore`, `firebasestorage`, `storage.googleapis`, `callable`,
+  `requestProjectDownload`, `appcheck`, atau `appspot`. Browser
+  pengunjung tidak memanggil Firebase, Firestore, atau fungsi callable
+  Alight Motion secara langsung.
+- Satu-satunya jalur link di sisi browser adalah endpoint server
+  mereka sendiri. Halaman converter mengirim `POST /api/link` dengan
+  body JSON `{ link }`. Bundle preset dan runtime CDN mengirim
+  `GET /api/project-xml` dengan parameter `url` dan `project`
+  opsional; kode pendek tanpa skema dilengkapi menjadi link
+  `alight.link` sebelum dikirim. Runtime CDN mengirim permintaan itu
+  dengan kredensial browser dimatikan, jadi resolusi link tidak
+  bergantung sesi login pengunjung.
+- Media paket sesudahnya diambil dari URL `/api/link/...` yang
+  disediakan respons server. Runtime CDN menambahkan parameter
+  `am_cache` bernilai penanda versi runtime pada URL media itu,
+  tampaknya untuk cache busting.
+- Endpoint lain yang dirujuk bundle preset semuanya same-origin di
+  bawah `/api/`: auth, drive-xml dan drive-media, remote-xml, tiktok,
+  youtube-audio, media-search, font-search dan font-package,
+  preset-finder, effect dan shape bin/xml, sample-media, photo,
+  audio-convert, dan support. `cloud-render.js` hanya merujuk
+  `/api/cloud-render/*` dan `/api/auth/me`.
+- Host eksternal yang dirujuk bundle hanya CDN jsdelivr untuk modul
+  mediabunny ekspor, font Google, dan contoh placeholder link di UI.
+  Kemunculan nama `alightcreative` di bundle preset adalah ID efek
+  dan blending resmi di tabel data performa, bukan panggilan jaringan.
+
+Dugaan yang konsisten dengan fakta di atas: seluruh pengambilan paket
+dari Alight Motion terjadi di server mereka, di belakang
+`/api/link` dan `/api/project-xml`. View-source tidak membuka langkah
+itu, karena yang disajikan ke browser memang hanya klien endpoint
+tersebut. Kesimpulan bagian 6 dan 7 tidak berubah: mekanisme server
+melewati App Check tetap tertutup, jalur link tetap bergantung
+layanan mereka, dan jalur mandiri tetap XML, ZIP, dan QR unggahan
+pengguna.
